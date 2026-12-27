@@ -66,6 +66,7 @@ pub mod log;
 pub mod merge;
 pub mod migrate;
 pub mod model;
+pub mod ota;
 pub mod plan;
 pub mod presets;
 pub mod radioside;

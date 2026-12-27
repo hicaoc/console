@@ -358,11 +358,22 @@ class Radio {
     debugLog(`radio: restarted after a ${m[1]}${pc ? ` at pc=${pc}` : ""} (${m[3] ?? 1} in a row), firmware ${firmware}`);
   }
 
+  /** Bluetooth's rate this connection (115200 unlocked, 9600; 0 not Bluetooth). */
+  get bleSpeed(): number {
+    return this.bleRate;
+  }
+
   /** Called before an update or a data move takes the cable (Listen stops: listen.svelte.ts). */
   beforeTake: (() => void)[] = [];
 
-  takeForUpdate(): { t: Transport; link: Link } | null {
-    if ((this.phase !== "connected" && this.phase !== "outdated") || !this.link || !this.t || this.kind !== "cable") return null;
+  takeForUpdate(allowBluetooth = false): { t: Transport; link: Link } | null {
+    if (
+      (this.phase !== "connected" && this.phase !== "outdated") ||
+      !this.link ||
+      !this.t ||
+      (this.kind !== "cable" && !(allowBluetooth && this.kind === "bluetooth"))
+    )
+      return null;
     for (const f of this.beforeTake) f();
     const gen = ++this.generation; // the poll loop stops
     this.wake?.();
@@ -375,6 +386,19 @@ class Radio {
       if (gen === this.generation) this.drop(why);
     };
     return { t, link: this.link };
+  }
+
+  /** Replaces the transport held during an update after an expected reboot/reconnect (e.g. Bluetooth OTA). */
+  swapUpdateTransport(oldT: Transport, newT: Transport) {
+    if (this.phase !== "updating" || this.t !== oldT) return;
+    const gen = this.generation;
+    this.t = newT;
+    this.kind = newT.kind;
+    this.label = newT.label;
+    this.reopen = newT.reopen ? () => newT.reopen!() : null;
+    newT.onClose = (why) => {
+      if (gen === this.generation) this.drop(why);
+    };
   }
 
   /**
@@ -462,6 +486,17 @@ class Radio {
       try {
         hello = await link.hello();
       } catch (e) {
+        // Interrupted Bluetooth OTA leaves the radio in tasks/ota.rs (which replies `busy` to HELLO):
+        // send OP_ABORT so the radio reboots cleanly back to normal Ferrite, then auto-reconnect.
+        if (e instanceof RadioError && e.status === 7 && P.msg.OTA !== undefined) {
+          const ab = await link.ask(P.msg.OTA, new Uint8Array([5]), 2000, false).catch(() => null);
+          if (ab && ab.status === 0) {
+            debugLog("connect: radio was in interrupted OTA mode; sent OP_ABORT, waiting for reboot");
+            await this.teardown();
+            this.lost("The radio was in an interrupted Bluetooth Update and is restarting cleanly…");
+            return;
+          }
+        }
         // ferrite#421: a cable radio that never answers HELLO may still take the bootloader: Install's backup
         // reaches it, finds Ferrite, and offers Update from there.
         if (e instanceof TimeoutError && t.kind === "cable")

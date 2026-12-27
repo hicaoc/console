@@ -16,8 +16,18 @@
   let newName = $state("");
   let addNote = $state("");
   let search = $state("");
+  const utf8Len = (s: string) => new TextEncoder().encode(s.trimEnd()).length;
+  let zoneNameDraft = $state<string | null>(null);
+  const newNameBytes = $derived(utf8Len(newName));
 
   const zone = $derived(pickedN === null ? null : (t.zones.find((z) => z.number === pickedN) ?? null));
+  $effect(() => {
+    void zone?.number;
+    void zone?.name;
+    zoneNameDraft = null;
+  });
+  const zoneNameVal = $derived(zoneNameDraft ?? zone?.name ?? "");
+  const zoneNameBytes = $derived(utf8Len(zoneNameVal));
   const members = $derived(zone ? t.channels.filter((c) => c.zone === zone.number - 1) : []);
   const counts = $derived.by(() => {
     const m = new Map<number, number>();
@@ -175,6 +185,7 @@
       />
       <button class="btn" type="submit" disabled={!newName.trim() || t.zones.length >= choices.maxZones}>Add</button>
     </form>
+    {#if newNameBytes > newName.trimEnd().length}<p class="sub small bhint" class:err={newNameBytes > 16}>{newNameBytes}/16 B</p>{/if}
     {#if addNote}<p class="err small" role="alert">{addNote}</p>{/if}
     <ul class="zones" role="listbox" aria-label="Zones">
       {#each t.zones as z (z.number)}
@@ -255,8 +266,17 @@
 
       <div class="settings">
         <label class="wide">
-          <span>Name</span>
-          <input value={zone.name} maxlength="16" onchange={(e) => zoneSet(zone, "name", e.currentTarget.value)} aria-label="Zone name" />
+          <span class="lbl">Name{#if zoneNameBytes > zoneNameVal.trimEnd().length}<span class="bytes" class:err={zoneNameBytes > 16}>{zoneNameBytes}/16 B</span>{/if}</span>
+          <input
+            value={zone.name}
+            maxlength="16"
+            oninput={(e) => (zoneNameDraft = (e.currentTarget as HTMLInputElement).value)}
+            onchange={(e) => {
+              zoneNameDraft = null;
+              zoneSet(zone, "name", e.currentTarget.value);
+            }}
+            aria-label="Zone name"
+          />
         </label>
         <label>
           <span>Resume</span>
@@ -413,6 +433,24 @@
   .err {
     color: var(--red);
     padding: 0 12px;
+  }
+  .bhint {
+    padding: 0 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .lbl {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .bytes {
+    font-variant-numeric: tabular-nums;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+  .bytes.err {
+    padding: 0;
   }
   .addrow {
     display: flex;

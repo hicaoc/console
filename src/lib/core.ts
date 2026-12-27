@@ -100,7 +100,7 @@ export type Timing = {
   hold_for_long_ms: number;
 };
 export type Protocol = {
-  msg: Record<"HELLO" | "INFO" | "AUTH" | "READ" | "WRITE" | "DELETE" | "BEGIN" | "END" | "SLOT" | "BAUD" | "REBOOT" | "KEY" | "CMD" | "MORE" | "UI" | "READ_MANY" | "WRITE_MANY" | "USED" | "LOG_READ" | "SUBSCRIBE" | "EVENT" | "HEARD" | "MSGS" | "MSG_SEND" | "MSG_STOP" | "MSG_DELETE" | "MSG_READ" | "AUDIO" | "AUDIO_DATA" | "DATA_READ" | "DATA_WRITE" | "CLOCK" | "STATE" | "TUNE" | "BEACON" | "SSB_WRITE", number>;
+  msg: Record<"HELLO" | "INFO" | "AUTH" | "READ" | "WRITE" | "DELETE" | "BEGIN" | "END" | "SLOT" | "BAUD" | "REBOOT" | "KEY" | "CMD" | "MORE" | "UI" | "READ_MANY" | "WRITE_MANY" | "USED" | "LOG_READ" | "SUBSCRIBE" | "EVENT" | "HEARD" | "MSGS" | "MSG_SEND" | "MSG_STOP" | "MSG_DELETE" | "MSG_READ" | "AUDIO" | "AUDIO_DATA" | "DATA_READ" | "DATA_WRITE" | "CLOCK" | "STATE" | "TUNE" | "BEACON" | "SSB_WRITE" | "OTA", number>;
   /** LINK-59: `DATA_READ`'s ops and its most bytes, and the erase unit. */
   data: { READ: number; CRC: number; READ_MAX: number; SECTOR: number };
   what: Record<"SETTINGS" | "CHANNEL" | "ZONE" | "PRESET" | "APRS" | "POSITION" | "QUICK" | "WAYPOINT" | "DTMF" | "PRESET_SKIPS" | "SAT" | "SAT_INFO" | "RADIO" | "ACARS_OWN" | "PAGER_NAME" | "LIST_HASH", number>;
@@ -923,6 +923,18 @@ export type MigratePlan = rt950.MigratePlan;
 /** A checked update file, `.ffw` (core/src/ffw.rs; ferrite decision 335): its image and its SPI parts' writes. */
 export const FfwFile = rt950.FfwFile;
 export type FfwFile = rt950.FfwFile;
+/** Bluetooth / wireless OTA image prepared by the core (`core/src/ota.rs`). */
+export const OtaImage = rt950.OtaImage;
+export type OtaImage = rt950.OtaImage;
+export type OtaSummary = {
+  raw_len: number;
+  comp_len: number;
+  sectors: number;
+  sector_size: number;
+  chunk_max: number;
+  raw_sha256: string;
+  comp_sha256: string;
+};
 /** ACARS-6.1: an airline table's header (16 bytes: the radio's, or `FfwFile.airlines(csv).head(16)`), or null. */
 export type AirlineTable = { rows: number; crc: number; rows_at: number; rows_len: number };
 export const airlinesHeader = (h: Uint8Array): AirlineTable | null => JSON.parse(wasm.airlines_header(h));

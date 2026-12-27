@@ -175,7 +175,7 @@
     {#if down}
       <p class={"refuse" in down ? "err" : "note"} role="alert" data-k="downgrade">{"refuse" in down ? down.refuse : down.note}</p>
     {/if}
-    <p class="sub hint">Channels and settings stay. Over the cable only. A radio still on its stock firmware: use the <a href="#/install">Install</a> tab.</p>
+    <p class="sub hint">Channels and settings stay. Over the cable or Bluetooth (RT-950 Pro). A radio still on its stock firmware: use the <a href="#/install">Install</a> tab.</p>
   </section>
 
   <ReleaseNotes notes={firmware.notes} running={connected ? mine : ""} offered={latest} byHand={chosen} />

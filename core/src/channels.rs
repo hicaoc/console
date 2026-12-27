@@ -23,14 +23,26 @@ pub const CHANNEL_LEN: usize = 41;
 /// ferrite's `ferrite_core::name`, which the radio maps every name to.
 pub const NAME_SYMBOLS: &str = "-./_#+&()'!";
 
-/// A character a channel name may hold (CHAN-31): A-Z, a-z, 0-9, space and [`NAME_SYMBOLS`].
+/// A character a channel name may hold (CHAN-31 + CJK): A-Z, a-z, 0-9, space, [`NAME_SYMBOLS`], or CJK.
 pub fn name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == ' ' || NAME_SYMBOLS.contains(c)
+    ferrite_core::name::name_unicode(c)
 }
 
-/// A name for a channel, as the radio would keep it (CHAN-31): each character outside the set becomes '-'.
+/// A name for a channel, as the radio would keep it (CHAN-31 + CJK): each character outside the set becomes '-'.
 pub fn map_name(s: &str) -> String {
     s.chars().map(|c| if name_char(c) { c } else { '-' }).collect()
+}
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes on a character boundary, without trailing spaces.
+pub fn fit_utf8(s: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim_end().to_string()
 }
 /// A zone record's length over the link as written (Appendix G).
 pub const ZONE_LEN: usize = 26;
@@ -525,7 +537,7 @@ impl ChanView {
         }
         let name = self.name.trim_end();
         if name.len() > 16 || !name.chars().all(name_char) {
-            return Err("name: up to 16 letters, digits, spaces and - . / _ # + & ( ) ' !".into());
+            return Err("name: up to 16 bytes (5 CJK), letters, digits, spaces, CJK and - . / _ # + & ( ) ' !".into());
         }
         let rx = parse_mhz(&self.rx).ok_or("rx: a frequency in MHz, e.g. 146.52")?;
         let mut g = DEFAULT_CFG;
@@ -621,8 +633,8 @@ impl ZoneView {
     /// one is the radio's to refuse ("name: 1 to 16 printable characters"), which the plan's dry run shows.
     pub fn zone(&self) -> Result<(Name, ZoneCfg), String> {
         let name = self.name.trim_end();
-        if name.len() > 16 || !name.bytes().all(|b| (0x20..0x7F).contains(&b)) {
-            return Err("name: 1 to 16 printable ASCII characters".into());
+        if name.len() > 16 || !ferrite_core::name::valid_utf8_name(name.as_bytes()) {
+            return Err("name: 1 to 16 bytes (printable ASCII or CJK)".into());
         }
         let pri = |p: Option<u16>| match p {
             None => Ok(None),
@@ -849,15 +861,31 @@ mod tests {
         assert_eq!(v.normal().unwrap().pos, Some(p));
     }
 
-    /// CHAN-31: the editor takes only the name set and says which; imports map with [`map_name`].
+    /// CHAN-31 + CJK: the editor takes the ASCII name set and CJK (up to 16 UTF-8 bytes); imports map with [`map_name`].
     #[test]
     fn channel_names_in_the_name_set() {
         let mut v = ChanView::of(&sample());
         v.name = "Rpt (N)/2 #1".into();
         assert!(v.channel().is_ok());
+        v.name = "北京中继台".into();
+        let ch = v.channel().expect("5 Hanzi = 15 bytes fits");
+        assert_eq!(ch.name(), "北京中继台".as_bytes());
+        v.name = "北京中继台六".into();
+        assert!(v.channel().is_err(), "6 Hanzi = 18 bytes > 16");
+        assert_eq!(fit_utf8("北京中继台六", 16), "北京中继台");
         v.name = "Club@1".into();
         assert!(v.channel().unwrap_err().contains("letters, digits"));
         assert_eq!(map_name("Café @1"), "Caf- -1");
+        assert_eq!(map_name("北京@1"), "北京-1");
+        // Chinese zone name round-trip through ferrite's real link session
+        let mut r = RadioSide::new();
+        let z = ZoneView::new(1, "北京中继");
+        let (zn, zc) = z.zone().expect("Chinese zone name");
+        let zrec = zone_record(zn.as_bytes(), &zc);
+        assert_eq!(write(&mut r, what::ZONE, 0, &zrec).0, 0);
+        let zback = read(&mut r, what::ZONE, 0).unwrap();
+        let (zn2, zc2) = zone_from_record(&zback).unwrap();
+        assert_eq!(ZoneView::of(0, zn2.as_bytes(), &zc2), z);
     }
 
     /// The zone record round-trips through ferrite's link: written (the next index creates), read back the same.

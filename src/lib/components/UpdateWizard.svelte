@@ -24,11 +24,13 @@
   const check = $derived(firmware.check);
   const ok = $derived(!!check && check.problems.length === 0);
   const onCable = $derived((radio.phase === "connected" || radio.phase === "outdated") && radio.kind === "cable");
+  const onBluetooth = $derived((radio.phase === "connected" || radio.phase === "outdated") && radio.kind === "bluetooth");
+  const canUpdate = $derived(onCable || onBluetooth);
   const step = $derived(firmware.stage === "done" ? 3 : firmware.running || firmware.stage === "failed" ? 2 : 1);
   const busy = $derived(firmware.running || radio.phase === "updating");
 
   // UPD-29 (decision 477): the battery, read when the wizard opens and again on asking; below 50% a warning to
-  // accept, below 30% refused. A fixed supply (the RM-08): its volts, refused below 11.7 V.
+  // accept on cable (strictly refused below 50% on Bluetooth OTA, matching the radio's guard), below 30% refused.
   let power = $state<{ pct: number; mv: number } | null>(null);
   let reading = $state(false);
   let goOn = $state(false);
@@ -38,10 +40,11 @@
     reading = false;
   }
   $effect(() => {
-    if (onCable && step === 1) void readBattery();
+    if (canUpdate && step === 1) void readBattery();
   });
   const battery = $derived(powerCheck(radio.model?.supply, power, "updating"));
-  const charged = $derived(batteryAllows(battery, goOn));
+  const bleLowBattery = $derived(onBluetooth && power !== null && power.pct < 50);
+  const charged = $derived(bleLowBattery ? false : batteryAllows(battery, goOn));
 
   // UPD-37: the flavour in the summary once either side isn't the standard one: named once in front when it stays
   // ("Ferrite XL 0.9.15 → 0.9.16"), on each side for a switch
@@ -96,13 +99,20 @@
         {#if ok}
           <ul class="notes">
             <li>Your channels and settings stay. Calibration is never touched.</li>
-            <li>About {Math.max(30, Math.ceil(check.blocks / 8))} s. Keep the cable in and don't transmit.</li>
-            <li>A firmware that stores your data in a new layout gets it moved as part of the update: Console backs it up first.</li>
+            {#if onBluetooth}
+              <li>About 3–4 min over Bluetooth (compressed). Keep the radio close, powered on, and don't transmit. Completed sectors resume automatically if interrupted.</li>
+              <li>The radio verifies the full image before flashing internal MCU flash (~15 s), then restarts.</li>
+            {:else}
+              <li>About {Math.max(30, Math.ceil(check.blocks / 8))} s. Keep the cable in and don't transmit.</li>
+              <li>A firmware that stores your data in a new layout gets it moved as part of the update: Console backs it up first.</li>
+            {/if}
             {#if firmware.ffwSummary?.parts.length}
-              <li>Then its SPI parts ({firmware.ffwSummary.parts.map((p) => p.file.replace(/^spi\//, "")).join(", ")}) go in, and the radio restarts once more.</li>
+              <li>Then changed SPI parts ({firmware.ffwSummary.parts.map((p) => p.file.replace(/^spi\//, "")).join(", ")}) go in (unchanged sectors are skipped), and the radio restarts once more if updated.</li>
             {/if}
           </ul>
-          <label class="opt"><input type="checkbox" bind:checked={migrate.saveFile} /> If the data moves, save its backup to a file too (Console keeps a copy either way)</label>
+          {#if !onBluetooth}
+            <label class="opt"><input type="checkbox" bind:checked={migrate.saveFile} /> If the data moves, save its backup to a file too (Console keeps a copy either way)</label>
+          {/if}
         {:else}
           <div class="err" role="alert">
             <strong>Console won't install this file.</strong>
@@ -113,13 +123,13 @@
         <p class="sub">Getting the release ready…</p>
       {/if}
       {#if firmware.error}<div class="err" role="alert" aria-label="Update error">{firmware.error}</div>{/if}
-      {#if !onCable}
-        <p class="warn">{radio.phase === "connected" || radio.phase === "outdated" ? "Updates need the cable: disconnect, then connect with the cable." : "Connect the radio with the cable first."}</p>
+      {#if !canUpdate}
+        <p class="warn">{radio.phase === "connected" || radio.phase === "outdated" ? "Updates need the cable or Bluetooth: disconnect, then connect with the cable or Bluetooth." : "Connect the radio with the cable or Bluetooth first."}</p>
       {/if}
-      {#if onCable && !reading && battery.level !== "ok"}
-        <div class={battery.level === "refuse" ? "err" : "warn"} role="alert" data-k="battery">
-          <p>{battery.text}</p>
-          {#if battery.level === "warn"}
+      {#if canUpdate && !reading && (battery.level !== "ok" || bleLowBattery)}
+        <div class={battery.level === "refuse" || bleLowBattery ? "err" : "warn"} role="alert" data-k="battery">
+          <p>{bleLowBattery ? `Battery is at ${power?.pct}%. Bluetooth updates require at least 50% battery so the radio cannot lose power while flashing.` : battery.text}</p>
+          {#if battery.level === "warn" && !bleLowBattery}
             <label><input type="checkbox" bind:checked={goOn} data-k="battery-go-on" /> Update at {battery.pct}% anyway</label>
           {/if}
           {#if battery.level !== "unknown"}<button class="btn quiet" onclick={() => void readBattery()}>Check again</button>{/if}
@@ -127,7 +137,7 @@
       {/if}
       <div class="row">
         <button class="btn" onclick={close}>Cancel</button>
-        <button class="btn primary" disabled={!ok || !onCable || reading || !charged || !!appUpdate.version} onclick={() => firmware.start()}>Update</button>
+        <button class="btn primary" disabled={!ok || !canUpdate || reading || !charged || !!appUpdate.version} onclick={() => firmware.start()}>{onBluetooth ? "Update over Bluetooth" : "Update"}</button>
       </div>
     {:else if step === 2}
       <p class="msg" aria-live="polite">{firmware.message || "Starting…"}</p>
@@ -140,7 +150,7 @@
         <progress max={firmware.partsTotal} value={firmware.partsDone} aria-label="SPI parts"></progress>
       {/if}
       {#if firmware.running}
-        <p class="warn">Keep the cable in until this says done.</p>
+        <p class="warn">{firmware.viaBluetooth ? "Keep the radio close and powered on until this says done." : "Keep the cable in until this says done."}</p>
         {#if videoOk && !videoSkipped && videos.playable && videos.update}
           <figure class="feature" data-k="update-video">
             <video src={videos.mp4(videos.update)} poster={videos.poster(videos.update)} autoplay muted loop playsinline controls onerror={() => (videoOk = false)} aria-label="While you wait: a Ferrite feature"></video>

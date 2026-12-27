@@ -18,6 +18,15 @@
 
   const set = <K extends keyof Channel>(k: K, v: Channel[K]) => channels.edit(c.number, k, v);
   const text = (k: keyof Channel) => (e: Event) => set(k, (e.currentTarget as HTMLInputElement).value as never);
+  const utf8Len = (s: string) => new TextEncoder().encode(s.trimEnd()).length;
+  let nameDraft = $state<string | null>(null);
+  $effect(() => {
+    void c.number;
+    void c.name;
+    nameDraft = null;
+  });
+  const nameVal = $derived(nameDraft ?? c.name);
+  const nameBytes = $derived(utf8Len(nameVal));
   /** RX and TX typed; the shift shown when TX is a repeater shift away (and typed, it sets TX). */
   const tx = $derived.by(() => {
     try {
@@ -92,8 +101,17 @@
       {#if numberNote}<small class="err">{numberNote}</small>{/if}
     </label>
     <label>
-      <span>Name</span>
-      <input value={c.name} maxlength="16" onchange={text("name")} aria-label="Channel name" />
+      <span class="lbl">Name{#if nameBytes > nameVal.trimEnd().length}<span class="bytes" class:err={nameBytes > 16}>{nameBytes}/16 B</span>{/if}</span>
+      <input
+        value={c.name}
+        maxlength="16"
+        oninput={(e) => (nameDraft = (e.currentTarget as HTMLInputElement).value)}
+        onchange={(e) => {
+          nameDraft = null;
+          set("name", (e.currentTarget as HTMLInputElement).value);
+        }}
+        aria-label="Channel name"
+      />
     </label>
     <label>
       <span>RX MHz</span>
@@ -281,6 +299,17 @@
     font-size: 11px;
     letter-spacing: 0.04em;
     text-transform: uppercase;
+  }
+  .lbl {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .bytes {
+    font-variant-numeric: tabular-nums;
+    text-transform: none;
+    letter-spacing: 0;
   }
   input:not([type="checkbox"]),
   select {

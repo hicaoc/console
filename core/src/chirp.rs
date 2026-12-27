@@ -491,11 +491,11 @@ pub fn import(text: &str, zones: &[ZoneView]) -> Result<Import, String> {
         let raw = field_of(r, "Name").trim_end().to_string();
         let name = crate::channels::map_name(&raw);
         if name.len() > 16 {
-            note(format!("name {raw:?} cut to 16 characters"));
+            note(format!("name {raw:?} cut to 16 bytes"));
         } else if name != raw {
             note(format!("name {raw:?}: characters a channel name can't hold became -"));
         }
-        v.name = name.chars().take(16).collect::<String>().trim_end().to_string();
+        v.name = crate::channels::fit_utf8(&name, 16);
         // Duplex and offset. Offset may carry a sign (some tools write -0.600000): with Duplex blank it is the
         // direction, with + or - it must agree (issue #85).
         let off_text = get(r, "Offset").replace('\u{2212}', "-");
@@ -658,8 +658,8 @@ pub fn zone_name_for(file: &str, zones: &[ZoneView]) -> String {
     }
     for k in 2..=MAX_ZONES + 1 {
         let sfx = format!(" {k}");
-        let cut: String = base.chars().take(16 - sfx.len()).collect();
-        let name = format!("{}{sfx}", cut.trim_end());
+        let cut = crate::channels::fit_utf8(&base, 16 - sfx.len());
+        let name = format!("{cut}{sfx}");
         if !taken(&name) {
             return name;
         }
@@ -734,12 +734,12 @@ pub fn into_new_zone(channels: &[ChanView], table: &Set, name: &str) -> NewZone 
         free[..n].to_vec()
     };
     out.numbers = ranges(&nums);
-    // As the zone table takes a name: printable ASCII, 16 characters.
+    // As the zone table takes a name: printable ASCII or CJK, up to 16 UTF-8 bytes.
     let clean = crate::library::clean_zone_name(name.trim());
     if clean.is_empty() {
         out.name_error = "the new zone needs a name".into();
     } else if clean != name.trim() {
-        out.name_error = "a zone name is 1 to 16 printable ASCII characters".into();
+        out.name_error = "a zone name is 1 to 16 bytes (printable ASCII or CJK)".into();
     } else if table.zones.iter().any(|z| z.name.trim_end().eq_ignore_ascii_case(&clean)) {
         out.name_error = format!("the table has a zone named {clean:?}");
     }
@@ -1080,6 +1080,11 @@ mod tests {
         assert_eq!(zone_name_for("A much longer fi.csv", &[ZoneView::new(1, "A much longer fi")]), "A much longer 2");
         assert_eq!(zone_name_for("Café, BC.csv", &[]), "Caf-- BC");
         assert_eq!(zone_name_for(".csv", &[]), "Import");
+        assert_eq!(zone_name_for("北京中继台.csv", &[]), "北京中继台");
+        let zh = [ZoneView::new(1, "北京中继台")];
+        let zh2 = zone_name_for("北京中继台.csv", &zh);
+        assert_eq!(zh2, "北京中继 2");
+        assert!(zh2.len() <= 16);
         assert_eq!(ranges(&[1, 2, 3, 7, 9, 10]), "1-3, 7, 9-10");
     }
 
@@ -1238,5 +1243,22 @@ mod tests {
         assert_eq!((e.channels, e.left_out.as_slice()), (1, &[5u16, 6][..]));
         assert!(e.notes[0].starts_with("2 channels left out") && e.notes[0].ends_with(": 5-6"), "{:?}", e.notes);
         assert_eq!(e.text.lines().count(), 2);
+    }
+
+    #[test]
+    fn cjk_channel_and_zone_csv_round_trip() {
+        let z = vec![ZoneView::new(1, "本地中继")];
+        let mut a = chan(1, "439.85");
+        a.name = "北京中继台".into();
+        a.zone = Some(0);
+        let csv = export(&[a.clone()], &z);
+        let got = import(&csv, &z).unwrap();
+        assert!(got.notes.is_empty(), "{:?}", got.notes);
+        assert_eq!(got.channels, [a]);
+        // 6 Hanzi (18 bytes) is cut to 5 Hanzi (15 bytes) with a note.
+        let long = "Location,Name,Frequency\r\n1,北京业余中继台,439.850000\r\n";
+        let got = import(long, &[]).unwrap();
+        assert_eq!(got.channels[0].name, "北京业余中");
+        assert!(got.notes.iter().any(|n| n.contains("cut to 16 bytes")), "{:?}", got.notes);
     }
 }

@@ -2,7 +2,7 @@
 
 use ferrite_console_core::{
     airlines, answers, aprs, aprs_settings, arrange, binx, channels, chirp, demo, ffw, firmware, htcommander, install, keys, library, lists,
-    liveview, log, migrate, model, plan, records, rm08install, rm08stock, sats, session, settings, signature, timing, ui, uid, usbhid, wmm,
+    liveview, log, migrate, model, ota, plan, records, rm08install, rm08stock, sats, session, settings, signature, timing, ui, uid, usbhid, wmm,
     zonecap,
 };
 use wasm_bindgen::prelude::*;
@@ -112,7 +112,7 @@ pub fn protocol() -> String {
                  "REBOOT": msg::REBOOT, "KEY": msg::KEY, "CMD": msg::CMD, "MORE": msg::MORE, "UI": msg::UI, "READ_MANY": msg::READ_MANY, "WRITE_MANY": msg::WRITE_MANY, "USED": msg::USED,
                  "LOG_READ": msg::LOG_READ, "SUBSCRIBE": msg::SUBSCRIBE, "EVENT": msg::EVENT, "HEARD": msg::HEARD, "MSGS": msg::MSGS, "MSG_SEND": msg::MSG_SEND, "MSG_STOP": msg::MSG_STOP,
                  "MSG_DELETE": msg::MSG_DELETE, "MSG_READ": aprs::MSG_READ, "AUDIO": msg::AUDIO, "AUDIO_DATA": msg::AUDIO_DATA,
-                 "DATA_READ": msg::DATA_READ, "DATA_WRITE": msg::DATA_WRITE, "CLOCK": msg::CLOCK, "STATE": msg::STATE, "TUNE": msg::TUNE, "BEACON": msg::BEACON, "SSB_WRITE": msg::SSB_WRITE },
+                 "DATA_READ": msg::DATA_READ, "DATA_WRITE": msg::DATA_WRITE, "CLOCK": msg::CLOCK, "STATE": msg::STATE, "TUNE": msg::TUNE, "BEACON": msg::BEACON, "SSB_WRITE": msg::SSB_WRITE, "OTA": msg::OTA },
         "data": { "READ": ferrite_console_core::link::data::READ, "CRC": ferrite_console_core::link::data::CRC,
                   "READ_MAX": ferrite_console_core::link::data::READ_MAX, "SECTOR": ferrite_console_core::link::data::SECTOR },
         "what": { "SETTINGS": what::SETTINGS, "CHANNEL": what::CHANNEL, "ZONE": what::ZONE, "PRESET": what::PRESET, "APRS": what::APRS, "POSITION": what::POSITION,
@@ -1016,6 +1016,63 @@ impl FfwFile {
     }
     pub fn region(&self, i: usize) -> String {
         self.steps[i].region.clone()
+    }
+    /// For sector-level CRC-skip: returns `[len, crc32]` of the 4 KB sector starting at `addr` inside one of this
+    /// file's SPI parts, or `None` if no part covers `addr`.
+    pub fn sector_info(&self, addr: u32) -> Option<Vec<u32>> {
+        for p in &self.parts {
+            let end = p.addr + p.data.len() as u32;
+            if addr >= p.addr && addr < end {
+                let off = (addr - p.addr) as usize;
+                let len = (p.data.len() - off).min(ferrite_console_core::link::data::SECTOR as usize);
+                let crc = firmware::crc32(&p.data[off..off + len]);
+                return Some(vec![len as u32, crc]);
+            }
+        }
+        None
+    }
+}
+
+/// Bluetooth / wireless OTA image (`ferrite_console_core::ota::PreparedOta`): unpacks a checked `.btf`,
+/// compresses it with RFC 1951 `deflate-raw`, and builds `msg::OTA` payloads.
+#[wasm_bindgen]
+pub struct OtaImage(ota::PreparedOta);
+
+#[wasm_bindgen]
+impl OtaImage {
+    #[wasm_bindgen(constructor)]
+    pub fn new(btf: &[u8]) -> Result<OtaImage, JsError> {
+        ota::PreparedOta::from_btf(btf).map(OtaImage).map_err(|e| JsError::new(&e))
+    }
+    pub fn summary(&self) -> String {
+        json(&self.0.summary())
+    }
+    pub fn sectors(&self) -> u16 {
+        self.0.sectors()
+    }
+    pub fn chunks_in(&self, sector: u16) -> u8 {
+        self.0.chunks_in(sector)
+    }
+    pub fn sector_crc(&self, sector: u16) -> Option<u32> {
+        self.0.sector_crc(sector)
+    }
+    pub fn begin_payload(&self) -> Vec<u8> {
+        self.0.begin_payload()
+    }
+    pub fn sector_crc_payload(sector: u16) -> Vec<u8> {
+        ota::PreparedOta::sector_crc_payload(sector)
+    }
+    pub fn chunk_payload(&self, sector: u16, chunk: u8, ack: bool) -> Option<Vec<u8>> {
+        self.0.chunk_payload(sector, chunk, ack)
+    }
+    pub fn commit_payload(&self, sector: u16) -> Option<Vec<u8>> {
+        self.0.commit_payload(sector)
+    }
+    pub fn apply_payload() -> Vec<u8> {
+        ota::PreparedOta::apply_payload()
+    }
+    pub fn abort_payload() -> Vec<u8> {
+        ota::PreparedOta::abort_payload()
     }
 }
 

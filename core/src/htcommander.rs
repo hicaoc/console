@@ -274,8 +274,8 @@ pub fn into_new_zones(imp: &HtImport, table: &Set) -> crate::chirp::NewZone {
                 break;
             }
             let sfx = format!(" {k}");
-            let cut: String = name.chars().take(16 - sfx.len()).collect();
-            zn = format!("{}{sfx}", cut.trim_end());
+            let cut = crate::channels::fit_utf8(&name, 16 - sfx.len());
+            zn = format!("{cut}{sfx}");
         }
         let nz = crate::chirp::into_new_zone(&list, &t, &zn);
         if !nz.room.is_empty() || !nz.name_error.is_empty() {
@@ -499,5 +499,19 @@ mod tests {
         let got: Vec<(u16, Option<u16>)> = nz.channels.iter().map(|c| (c.number, c.zone)).collect();
         assert_eq!(got, [(2, Some(1)), (3, Some(2)), (4, Some(2))]);
         assert_eq!(nz.numbers, "2-4");
+    }
+
+    #[test]
+    fn cjk_regions_and_channels() {
+        let text = file(
+            r#"{"index":0,"name":"北京中继台","channels":[{"channelId":0,"name":"南山中继","rxFreq":439850000,"txFreq":434850000,"bandwidth":1}]}"#,
+        );
+        let table = Set { zones: vec![ZoneView::new(1, "北京中继台")], channels: vec![ChanView::new(1, 14_652_000)] };
+        let i = import(&text, &table.zones).unwrap();
+        assert_eq!(i.channels[0].name, "南山中继");
+        let nz = into_new_zones(&i, &table);
+        assert!(nz.room.is_empty(), "{}", nz.room);
+        assert_eq!(nz.zones[0].name, "北京中继 2");
+        assert!(nz.zones[0].name.len() <= 16);
     }
 }

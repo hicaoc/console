@@ -13,6 +13,7 @@ ferrite-ui.workspace = true
 ferrite-store.workspace = true
 at32-usbd.workspace = true
 minisign-verify.workspace = true
+miniz_oxide.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

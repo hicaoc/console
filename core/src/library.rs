@@ -69,16 +69,18 @@ pub fn ten_hz(mhz: f64) -> u32 {
     (mhz * 100_000.0).round().max(0.0) as u32
 }
 
-/// A channel name the radio can hold: the name set (CHAN-31, others become '-'), 16 characters, no trailing spaces.
+/// A channel name the radio can hold: the name set + CJK (others become '-'), up to 16 UTF-8 bytes, no trailing spaces.
 pub fn clean_name(s: &str) -> String {
-    let n: String = crate::channels::map_name(s).chars().take(16).collect();
-    n.trim_end().to_string()
+    crate::channels::fit_utf8(&crate::channels::map_name(s), 16)
 }
 
-/// A zone name the radio can hold: printable ASCII, 16 characters, no trailing spaces.
+/// A zone name the radio can hold: printable ASCII or CJK, up to 16 UTF-8 bytes, no trailing spaces.
 pub fn clean_zone_name(s: &str) -> String {
-    let n: String = s.chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).take(16).collect();
-    n.trim_end().to_string()
+    let mapped: String = s
+        .chars()
+        .map(|c| if (' '..='~').contains(&c) || ferrite_core::name::cjk_char(c) { c } else { '?' })
+        .collect();
+    crate::channels::fit_utf8(&mapped, 16)
 }
 
 /// The largest of the radio's steps that the frequency is a multiple of, from 25 kHz down to 5 kHz (8.33 kHz for

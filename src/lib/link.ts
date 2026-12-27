@@ -300,12 +300,21 @@ export class Link {
     }
   }
 
-  ask(ty: number, payload: Uint8Array = new Uint8Array(), timeoutMs?: number) {
-    return this.exclusive(() => this.askRaw(ty, payload, timeoutMs));
+  ask(ty: number, payload: Uint8Array = new Uint8Array(), timeoutMs?: number, resync = true) {
+    return this.exclusive(() => this.askRaw(ty, payload, timeoutMs, resync));
   }
 
   ok(ty: number, payload: Uint8Array = new Uint8Array(), timeoutMs?: number) {
     return this.exclusive(() => this.okRaw(ty, payload, timeoutMs));
+  }
+
+  /** Sends one link frame without waiting for an answer (used by pipelined Bluetooth OTA `OP_CHUNK`). */
+  sendNoReply(ty: number, payload: Uint8Array): Promise<void> {
+    return this.exclusive(async () => {
+      if (this.closed) throw new Error("not connected");
+      this.refuseWrite(ty);
+      await this.t.write(this.session.request(ty, payload, performance.now()));
+    });
   }
 
   /** The radio speaks this Console's protocol (decision 385); otherwise it is only good for an update. */

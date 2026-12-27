@@ -47,13 +47,12 @@ pub fn over_text(o: &Over) -> String {
     format!("zone {} {} would hold {} channels: a zone holds {ZONE_CAP} at most", o.number, o.name, o.count)
 }
 
-/// The `k`th part's name of a zone named `base`: `base` cut so " k" still fits the 16 characters a zone name holds.
+/// The `k`th part's name of a zone named `base`: `base` cut so " k" still fits the 16 UTF-8 bytes a zone name holds.
 pub fn part_name(base: &str, k: usize) -> String {
     let suffix = format!(" {k}");
-    let base = base.trim_end();
     let keep = 16usize.saturating_sub(suffix.len());
-    let cut: String = base.chars().take(keep).collect();
-    format!("{}{suffix}", cut.trim_end())
+    let cut = crate::channels::fit_utf8(base.trim_end(), keep);
+    format!("{cut}{suffix}")
 }
 
 /// What [`split_full_zones`] did.

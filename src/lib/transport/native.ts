@@ -65,6 +65,7 @@ export class NativeTransport implements Transport {
   baud?: number;
   setBaud?: (rate: number) => Promise<void>;
   unlock?: () => Promise<boolean>;
+  setPace?: (ms: number | null) => void;
   onData: (b: Uint8Array) => void = () => {};
   onClose: (why: string) => void = () => {};
   private closing = false;
@@ -94,6 +95,9 @@ export class NativeTransport implements Transport {
         } catch {
           return false;
         }
+      };
+      this.setPace = (ms: number | null) => {
+        void api().then(({ invoke }) => invoke("transport_set_pace", { ms })).catch(() => {});
       };
     }
   }

@@ -4,7 +4,7 @@
 //! characteristic, takes one write only: the per-connection speed unlock (LINK-15.1, `3F 3F 3F 3F 02` and 15 random
 //! bytes, approved Oct 14, 2026), refused here in any other shape. No AT command is ever sent.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -196,6 +196,7 @@ impl Radios {
             ch,
             kind,
             closing,
+            pace_ms: AtomicU32::new(BLE_PACE_MS),
             tasks: vec![reader, watcher],
             write_lock: Mutex::new(()),
             label: format!("Bluetooth: {name}"),
@@ -209,6 +210,7 @@ pub struct BleLink {
     ch: Characteristic,
     kind: WriteType,
     closing: Arc<AtomicBool>,
+    pace_ms: AtomicU32,
     tasks: Vec<JoinHandle<()>>,
     /// Whole writes never interleave.
     write_lock: Mutex<()>,
@@ -216,12 +218,20 @@ pub struct BleLink {
 }
 
 impl BleLink {
-    /// Writes to FFE1 in 20-byte pieces, 25 ms apart.
+    /// Overrides the inter-20-byte write pace (ms); `None` restores the default `BLE_PACE_MS`.
+    pub fn set_pace(&self, ms: Option<u32>) {
+        self.pace_ms.store(ms.unwrap_or(BLE_PACE_MS), Ordering::Relaxed);
+    }
+
+    /// Writes to FFE1 in 20-byte pieces, paced.
     pub async fn write(&self, bytes: &[u8]) -> Result<(), String> {
         let _held = self.write_lock.lock().await;
+        let pace = self.pace_ms.load(Ordering::Relaxed);
         for part in chunks(bytes) {
             self.p.write(&self.ch, part, self.kind).await.map_err(|e| format!("Bluetooth write failed: {e}"))?;
-            tokio::time::sleep(Duration::from_millis(BLE_PACE_MS.into())).await;
+            if pace > 0 {
+                tokio::time::sleep(Duration::from_millis(pace.into())).await;
+            }
         }
         Ok(())
     }

@@ -11,6 +11,7 @@ const CONTROL = 0xff31;
 type Characteristic = {
   value: DataView | null;
   writeValueWithoutResponse?(b: BufferSource): Promise<void>;
+  writeValueWithResponse?(b: BufferSource): Promise<void>;
   writeValue(b: BufferSource): Promise<void>;
   startNotifications(): Promise<unknown>;
   stopNotifications(): Promise<unknown>;
@@ -25,7 +26,9 @@ type Device = {
   };
   addEventListener(t: "gattserverdisconnected", f: () => void): void;
 };
-type BluetoothLike = { requestDevice(o: { filters: { services: number[] }[] }): Promise<Device> };
+type BluetoothLike = {
+  requestDevice(o: { filters: { services: number[] }[] }): Promise<Device>;
+};
 
 export const webBluetooth = (): BluetoothLike | undefined => (navigator as unknown as { bluetooth?: BluetoothLike }).bluetooth;
 
@@ -37,6 +40,8 @@ export class WebBluetoothTransport implements Transport {
   onClose: (why: string) => void = () => {};
   private queue: Promise<void> = Promise.resolve();
   private closing = false;
+  private paceOverride: number | null = null;
+  private paceBurst = 1;
 
   private constructor(
     private device: Device,
@@ -55,7 +60,8 @@ export class WebBluetoothTransport implements Transport {
       const token = new Uint8Array(20);
       token.set([0x3f, 0x3f, 0x3f, 0x3f, 0x02]);
       crypto.getRandomValues(token.subarray(5));
-      await c.writeValue(token);
+      if (c.writeValueWithResponse) await c.writeValueWithResponse(token);
+      else await c.writeValue(token);
       return true;
     } catch {
       return false;
@@ -75,36 +81,69 @@ export class WebBluetoothTransport implements Transport {
   }
 
   private static async fromDevice(device: Device): Promise<WebBluetoothTransport> {
-    const server = await Promise.race([
-      device.gatt.connect(),
-      sleep(15_000).then(() => {
-        throw new Error("The radio didn't answer the Bluetooth connection.");
-      }),
-    ]);
-    const service = await server.getPrimaryService(SERVICE);
-    const ch = await service.getCharacteristic(DATA);
-    const t = new WebBluetoothTransport(device, ch, service);
-    t.label = `Bluetooth: ${device.name || "radio"}`;
-    ch.addEventListener("characteristicvaluechanged", (e) => {
-      const v = (e.target as unknown as Characteristic).value;
-      if (v) t.onData(new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice());
-    });
-    device.addEventListener("gattserverdisconnected", () => {
-      if (!t.closing) t.onClose("Bluetooth disconnected (out of range, or the radio's Bluetooth went off).");
-    });
-    await ch.startNotifications();
-    return t;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const server = await Promise.race([
+          device.gatt.connect(),
+          sleep(15_000).then(() => {
+            throw new Error("The radio didn't answer the Bluetooth connection.");
+          }),
+        ]);
+        // Windows Intel BLE + BT513 frequently drops GATT if getPrimaryService runs immediately on attempt 1.
+        await sleep(attempt === 0 ? 150 : 350);
+        if (!device.gatt.connected) throw new Error("GATT Server is disconnected.");
+        const service = await server.getPrimaryService(SERVICE);
+        const ch = await service.getCharacteristic(DATA);
+        const t = new WebBluetoothTransport(device, ch, service);
+        t.label = `Bluetooth: ${device.name || "radio"}`;
+        ch.addEventListener("characteristicvaluechanged", (e) => {
+          const v = (e.target as unknown as Characteristic).value;
+          if (v) t.onData(new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice());
+        });
+        device.addEventListener("gattserverdisconnected", () => {
+          if (!t.closing) t.onClose("Bluetooth disconnected (out of range, or the radio's Bluetooth went off).");
+        });
+        await ch.startNotifications();
+        return t;
+      } catch (e) {
+        lastErr = e;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (/No Services matching UUID/i.test(msg)) {
+          throw new Error(`Device "${device.name || "unknown"}" does not provide Ferrite's FFE0 service. Choose "walkie-talkie".`);
+        }
+        try {
+          if (device.gatt.connected) device.gatt.disconnect();
+        } catch {
+          /* ignore */
+        }
+        if (attempt < 2) await sleep(600);
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  }
+
+  setPace(ms: number | null, burst = 1) {
+    this.paceOverride = ms;
+    this.paceBurst = Math.max(1, burst);
   }
 
   /** Writes in 20-byte pieces, paced; whole writes never interleave. */
   write(bytes: Uint8Array): Promise<void> {
     const { ble_chunk, ble_pace_ms } = P.timing;
+    const pace = this.paceOverride ?? ble_pace_ms;
+    const burst = this.paceOverride === null ? 1 : this.paceBurst;
     const run = async () => {
+      let sentInBurst = 0;
       for (let i = 0; i < bytes.length; i += ble_chunk) {
         const part = bytes.slice(i, i + ble_chunk);
         if (this.ch.writeValueWithoutResponse) await this.ch.writeValueWithoutResponse(part);
         else await this.ch.writeValue(part);
-        await sleep(ble_pace_ms);
+        sentInBurst++;
+        if (pace > 0 && sentInBurst >= burst) {
+          sentInBurst = 0;
+          await sleep(pace);
+        }
       }
     };
     const r = this.queue.then(run, run);

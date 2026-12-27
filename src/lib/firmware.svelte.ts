@@ -8,9 +8,11 @@ import { askRestart, BootPort } from "./bootflash";
 import {
   FfwFile,
   FirmwareUpdate,
+  OtaImage,
   P,
   RT950,
   type FfwSummary,
+  type OtaSummary,
   bootProbe,
   bootResultText,
   firmwareCheck,
@@ -113,6 +115,8 @@ class Firmware {
   after = $state<Firmware_ | null>(null);
   /** A failed update left the cable held and the radio (probably) in the bootloader: Resume probes again. */
   canResume = $state(false);
+  /** True while the current (or last) update runs over Bluetooth OTA instead of the cable bootloader. */
+  viaBluetooth = $state(false);
 
   private bytes: Uint8Array | null = null;
   private ffw: FfwFile | null = null;
@@ -369,8 +373,7 @@ class Firmware {
     if (this.stage !== "failed") this.stage = "pick";
   }
 
-  /** The whole update, from a connected Ferrite radio on the cable (or one on another link protocol: decision 385,
-   *  which knows only HELLO and REBOOT from here). */
+  /** The whole update, from a connected Ferrite radio on the cable (or over Bluetooth OTA on RT-950 Pro). */
   async start() {
     if (this.running || !this.bytes) return;
     const d = this.downgrade;
@@ -378,13 +381,15 @@ class Firmware {
       this.error = d.refuse;
       return;
     }
+    if (radio.kind === "bluetooth") return this.startBluetooth();
     const info = radio.info;
     const hello = radio.hello;
     const got = radio.takeForUpdate();
     if (!got) {
-      this.error = "Connect the radio over the cable first.";
+      this.error = "Connect the radio over the cable or Bluetooth first.";
       return;
     }
+    this.viaBluetooth = false;
     this.before = { firmware: info?.firmware ?? hello?.firmware ?? "?", build: info?.build?.name ?? hello?.build?.name ?? "" };
     this.after = null;
     this.error = "";
@@ -414,6 +419,266 @@ class Firmware {
     }
     got.link.close();
     await this.flash(true);
+  }
+
+  /**
+   * Bluetooth OTA update for the RT-950 Pro: compresses the checked `.btf` with RFC 1951 `deflate-raw`, stages it
+   * into the radio's SPI flash (`SSTV` region) over pipelined `msg::OTA` chunks with 4 KB sector CRC commits and
+   * automatic resume, lets the radio verify and self-flash MCU flash from RAM, reconnects over Bluetooth, and writes
+   * only changed SPI parts.
+   */
+  private async startBluetooth() {
+    if (!this.bytes) return;
+    const info = radio.info;
+    const hello = radio.hello;
+    const got = radio.takeForUpdate(true);
+    if (!got) {
+      this.error = "Connect the radio over Bluetooth first.";
+      return;
+    }
+    let curT = got.t;
+    const link = got.link;
+    this.viaBluetooth = true;
+    this.before = { firmware: info?.firmware ?? hello?.firmware ?? "?", build: info?.build?.name ?? hello?.build?.name ?? "" };
+    this.after = null;
+    this.error = "";
+    this.canResume = false;
+    this.t = curT;
+    this.trusted = true;
+    this.stage = "rebooting";
+    this.message = "Compressing firmware for Bluetooth update…";
+
+    let ota: OtaImage | null = null;
+    let enteredOta = false;
+    let applied = false;
+    try {
+      ota = new OtaImage(this.bytes);
+      const summary = JSON.parse(ota.summary()) as OtaSummary;
+      const totalSectors = ota.sectors();
+      this.blocks = totalSectors;
+      this.done = 0;
+
+      let bleRate = radio.bleSpeed;
+      if (bleRate < 115200 && curT.unlock) {
+        this.message = "Unlocking Bluetooth high speed (115200)…";
+        bleRate = await link.bleFast().catch(() => 9600);
+      }
+      this.message = "Starting Bluetooth update on the radio…";
+      await link.helloPlain();
+
+      const begin = await link.ask(P.msg.OTA, ota.begin_payload(), 10_000, false);
+      if (begin.status !== 0) {
+        this.stage = "ready";
+        if (begin.status === 2) {
+          this.error =
+            "This radio's current firmware does not support Bluetooth updates yet. Update once over the cable first; after that, Bluetooth updates will work.";
+        } else if (begin.status === 7) {
+          this.error = "The radio is busy or transmitting. Wait until it stops, then try again.";
+        } else if (begin.status === 5) {
+          this.error = `The radio refused the Bluetooth update (${statusText(begin.status, begin.rest)}; battery must be at least 50%).`;
+        } else {
+          this.error = `The radio refused the Bluetooth update: ${statusText(begin.status, begin.rest)}.`;
+        }
+        await radio.handBack(curT);
+        return;
+      }
+      enteredOta = true;
+      const resumed = begin.rest.length >= 4 && begin.rest[3] === 1;
+      debugLog(
+        `ota: BEGIN ok raw=${summary.raw_len} comp=${summary.comp_len} sectors=${totalSectors} resumed=${resumed} rate=${bleRate}`,
+      );
+
+      // At 115200, NEVER sleep between 20 B pieces (immune to Windows 15.6 ms timer & Chrome background throttling).
+      // On Windows WinRT BLE, keep the HCI queue shallow via hardware FLAG_ACK every 2 chunks (~24 packets in flight);
+      // on iOS/macOS/Android, pipeline all 19 chunks per sector with per-chunk UART pacing only.
+      const isWin = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+      let blePace = bleRate >= 115200 ? 0 : 20;
+      const ackEvery = bleRate >= 115200 && isWin ? 6 : 0;
+      let targetChunkMs = bleRate >= 115200 ? (isWin ? 0 : 24) : 260;
+      let cleanStreak = 0;
+      let totalRetries = 0;
+      curT.setPace?.(blePace, 1);
+
+      this.stage = "sending";
+      let uploadStart = 0;
+      let checkingResume = resumed;
+      let skipped = 0;
+      let sentBytes = 0;
+      const compKb = Math.round(summary.comp_len / 1024);
+
+      for (let s = 0; s < totalSectors; s++) {
+        this.held();
+        if (checkingResume) {
+          this.message = `Checking staged sector ${s + 1} of ${totalSectors}…`;
+          const rc = await link.ask(P.msg.OTA, OtaImage.sector_crc_payload(s), 6000, false);
+          if (rc.status === 0 && rc.rest.length >= 4) {
+            const gotCrc = new DataView(rc.rest.buffer, rc.rest.byteOffset).getUint32(0, true);
+            const wantCrc = (ota.sector_crc(s) ?? -1) >>> 0;
+            if (gotCrc === wantCrc) {
+              skipped++;
+              this.done = s + 1;
+              continue;
+            }
+          }
+          // Sectors are always committed strictly in order 0..N-1; stop querying CRC after first unwritten sector.
+          checkingResume = false;
+        }
+        if (uploadStart === 0) uploadStart = performance.now();
+
+        const nc = ota.chunks_in(s);
+        const fullMask = ((1 << nc) - 1) >>> 0;
+        let missingMask = fullMask;
+        let committed = false;
+
+        for (let attempt = 0; attempt < 8 && !committed; attempt++) {
+          this.held();
+          const useAckAll = attempt >= 4;
+          const elapsedS = Math.max(0.5, (performance.now() - uploadStart) / 1000);
+          const speedKb = (sentBytes / 1024 / elapsedS).toFixed(1);
+          const rateTag = bleRate >= 115200 ? "115200" : "9600";
+          this.message =
+            attempt === 0
+              ? `Sending sector ${s + 1}/${totalSectors} (${compKb} KB, ${speedKb} KB/s @ ${rateTag})…`
+              : `Retrying missing chunks in sector ${s + 1}/${totalSectors} (try ${attempt + 1}, ${rateTag})…`;
+          let unacked = 0;
+          for (let c = 0; c < nc; c++) {
+            if (((missingMask >>> c) & 1) === 0) continue;
+            this.held();
+            const wantAck = useAckAll || (ackEvery > 0 && unacked + 1 >= ackEvery);
+            const cp = ota.chunk_payload(s, c, wantAck);
+            if (!cp) continue;
+            const c0 = performance.now();
+            if (wantAck) {
+              unacked = 0;
+              const cr = await link.ask(P.msg.OTA, cp, 15_000, false);
+              if (cr.status !== 0) throw new Error(`Sector ${s + 1} chunk ${c + 1}: ${statusText(cr.status, cr.rest)}`);
+            } else {
+              unacked++;
+              await link.sendNoReply(P.msg.OTA, cp);
+              if (targetChunkMs > 0) {
+                const left = targetChunkMs - (performance.now() - c0);
+                if (left >= 10) await sleep(left);
+              }
+            }
+          }
+          if (!isWin) await sleep(16);
+          try {
+            const cm = await link.ask(P.msg.OTA, ota.commit_payload(s)!, 25_000, false);
+            if (cm.status === 0) {
+              committed = true;
+              if (attempt === 0) {
+                cleanStreak++;
+                if (bleRate >= 115200 && !isWin && cleanStreak >= 4 && targetChunkMs > 22) {
+                  targetChunkMs = Math.max(22, targetChunkMs - 2);
+                  cleanStreak = 0;
+                }
+              }
+            } else if (cm.status === 5) {
+              totalRetries++;
+              cleanStreak = 0;
+              const rxMask = cm.rest.length >= 4 ? new DataView(cm.rest.buffer, cm.rest.byteOffset).getUint32(0, true) : 0;
+              missingMask = rxMask === 0 ? fullMask : (fullMask & ~rxMask) >>> 0;
+              if (missingMask === 0) missingMask = fullMask;
+              targetChunkMs = Math.min(90, targetChunkMs + 8);
+              if (targetChunkMs >= 90 && blePace < 4) {
+                blePace += 2;
+                curT.setPace?.(blePace, 1);
+              }
+              debugLog(
+                `ota: sector ${s} invalid rx_mask=0x${rxMask.toString(16)} resend=0x${missingMask.toString(16)} pace=${blePace}/${targetChunkMs}ms`,
+              );
+            } else {
+              throw new Error(`Sector ${s + 1} commit failed: ${statusText(cm.status, cm.rest)}`);
+            }
+          } catch (e) {
+            if (!(e instanceof TimeoutError)) throw e;
+            totalRetries++;
+            cleanStreak = 0;
+            missingMask = fullMask;
+            targetChunkMs = Math.min(90, targetChunkMs + 12);
+            if (targetChunkMs >= 90 && blePace < 6) {
+              blePace += 2;
+              curT.setPace?.(blePace, 1);
+            }
+            debugLog(`ota: sector ${s} commit timeout, retrying (pace=${blePace}/${targetChunkMs}ms)`);
+          }
+        }
+        if (!committed) {
+          throw new Error(
+            `Sector ${s + 1} of ${totalSectors} failed after 8 tries. Completed sectors are saved on the radio — reconnect and start again to resume.`,
+          );
+        }
+        sentBytes += Math.min(summary.sector_size, summary.comp_len - s * summary.sector_size);
+        this.done = s + 1;
+      }
+
+      curT.setPace?.(null);
+      const secs = uploadStart ? Math.round((performance.now() - uploadStart) / 1000) : 0;
+      const avgKb = sentBytes ? (sentBytes / 1024 / Math.max(1, secs)).toFixed(2) : "0.00";
+      debugLog(`ota: upload done in ${secs} s (${avgKb} KB/s, skipped=${skipped}, retries=${totalRetries}, rate=${bleRate}, finalPace=${blePace}/${targetChunkMs}ms)`);
+      this.stage = "restarting";
+      this.message = `Uploaded in ${secs} s (${avgKb} KB/s${skipped ? `, ${skipped} resumed` : ""}). Radio is verifying image…`;
+
+      const ap = await link.ask(P.msg.OTA, OtaImage.apply_payload(), 25_000, false);
+      if (ap.status !== 0) {
+        throw new Error(`Radio verification failed: ${statusText(ap.status, ap.rest)}. Your existing firmware was not changed.`);
+      }
+      applied = true;
+
+      // Radio has verified SHA-256 + full dry-run inflate and is now flashing MCU flash from RAM (~10-15 s) before resetting.
+      curT.onClose = () => {};
+      link.close();
+      await curT.close().catch(() => {});
+      this.message = "Verified! Radio is flashing MCU (do not turn off)…";
+      await sleep(9000);
+
+      if (!curT.reopen) {
+        throw new Error("The new firmware is flashed, but this browser cannot reconnect Bluetooth automatically. Reconnect by hand.");
+      }
+      this.message = "Waiting for the radio to restart and reconnect over Bluetooth…";
+      const end = performance.now() + 65_000;
+      let reconnected: Transport | null = null;
+      for (;;) {
+        this.held();
+        let next: Transport | null = null;
+        let probe: Link | null = null;
+        try {
+          next = await curT.reopen();
+          probe = new Link(next);
+          await probe.open();
+          await probe.hello();
+          probe.close();
+          reconnected = next;
+          break;
+        } catch {
+          probe?.close();
+          if (next) await next.close().catch(() => {});
+          if (performance.now() > end) {
+            throw new Error(
+              "The new firmware was flashed, but Bluetooth did not reconnect in 65 s. Check the radio's screen, reconnect over Bluetooth, and install the same file again if SPI parts need updating.",
+            );
+          }
+          await sleep(2000);
+        }
+      }
+      radio.swapUpdateTransport(curT, reconnected);
+      curT = reconnected;
+      this.t = curT;
+      await this.finishAfterReconnect(curT);
+    } catch (e) {
+      curT.setPace?.(null);
+      if (enteredOta && !applied) {
+        // Best-effort clean exit out of OTA mode (reboots radio back to normal Ferrite; staged sectors stay for resume).
+        await link.ask(P.msg.OTA, OtaImage.abort_payload(), 3000, false).catch(() => {});
+        link.close();
+        await radio.disconnect().catch(() => {});
+      } else if (applied && radio.phase === "updating") {
+        await radio.disconnect().catch(() => {});
+      }
+      this.fail(e, false);
+    } finally {
+      ota?.free();
+    }
   }
 
   /** Install's backup found Ferrite already on the radio (ferrite#421): its reader now runs in Ferrite's place. Install
@@ -605,6 +870,11 @@ class Firmware {
         }
       }
     }
+    await this.finishAfterReconnect(t);
+  }
+
+  /** Shared post-reboot tail for both Cable and Bluetooth updates: hand back transport, migrate if needed, write SPI parts. */
+  private async finishAfterReconnect(t: Transport) {
     await radio.handBack(t);
     if (radio.phase === "outdated") throw new Error(`The radio restarted, but ${radio.mismatch?.text ?? "it speaks another link protocol."}`);
     if (radio.phase !== "connected") throw new Error(radio.error || "Connecting again failed.");
@@ -618,6 +888,11 @@ class Firmware {
       throw new Error("The radio's last update stopped while writing its SPI parts: install the full update file (.ffw), whose parts finish it.");
     if (l && l.firmware !== l.chip && !partsOnly) {
       // UPD-16, LINK-62: the new firmware stores another layout: the data moves now, as part of the update.
+      if (this.viaBluetooth) {
+        throw new Error(
+          `The new firmware is installed, and keeps its data in layout ${l.firmware} (from layout ${l.chip}). Connect with the cable and press Finish the update to move your data safely.`,
+        );
+      }
       this.stage = "migrating";
       this.message = `The new firmware keeps its data in layout ${l.firmware}: moving yours from layout ${l.chip}…`;
       await migrate.start();
@@ -635,25 +910,44 @@ class Firmware {
     this.message = "";
   }
 
-  /** UPD-21: the .ffw's SPI parts over the cable's raw writes, then the radio restarts with them. A failure here
-   *  leaves the new firmware running with its fallbacks (short messages, the plain terminal, no logo). */
+  /** UPD-21: the .ffw's SPI parts over raw writes (cable or Bluetooth, skipping unchanged sectors), then the radio
+   *  restarts with them. A failure here leaves the new firmware running with its fallbacks. */
   private async parts(ffw: FfwFile) {
     this.stage = "parts";
-    this.message = "Writing the update's SPI parts (text, logo, terminal pages)…";
-    const got = radio.takeForUpdate();
+    this.message = "Checking & writing the update's SPI parts…";
+    const needsStamp = !radio.hello?.layouts || radio.hello.layouts.chip !== radio.hello.layouts.firmware;
+    const got = radio.takeForUpdate(true);
     if (!got) throw new Error("The radio isn't connected: its SPI parts weren't written. Connect it and install the same file again.");
+    let curT = got.t;
     try {
-      await writeParts(got.t, got.link, ffw, (m, d, n) => {
-        this.message = m;
-        this.partsDone = d;
-        this.partsTotal = n;
-      }, () => {
-        if (!radio.holds(got.t)) throw new Abort("The cable went away (unplugged or disconnected) while the SPI parts were written: install the same file again.");
-      });
+      curT = await writeParts(
+        got.t,
+        got.link,
+        ffw,
+        (m, d, n) => {
+          this.message = m;
+          this.partsDone = d;
+          this.partsTotal = n;
+        },
+        () => {
+          if (!radio.holds(curT))
+            throw new Abort(
+              `The ${this.viaBluetooth ? "Bluetooth connection" : "cable"} went away while the SPI parts were written: install the same file again.`,
+            );
+        },
+        {
+          onReopen: (next) => {
+            radio.swapUpdateTransport(curT, next);
+            curT = next;
+          },
+          skipStampIfUnchanged: !needsStamp,
+          bleFast: radio.bleSpeed >= 115200,
+        },
+      );
     } catch (e) {
       throw new Error(`The firmware is updated, but its SPI parts didn't go in (${(e as Error).message}). It runs with short messages until they do: install the same file again.`);
     } finally {
-      await radio.handBack(got.t);
+      await radio.handBack(curT);
     }
     if (radio.phase !== "connected") throw new Error(radio.error || "Connecting again failed after the SPI parts.");
   }

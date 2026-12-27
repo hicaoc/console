@@ -286,6 +286,15 @@ async fn transport_unlock(app: State<'_, App>, token: Vec<u8>) -> Result<(), Str
     }
 }
 
+/// Temporarily overrides the Bluetooth inter-20-byte write delay (ms) after 115200 unlock; None restores default.
+#[tauri::command]
+async fn transport_set_pace(app: State<'_, App>, ms: Option<u32>) -> Result<(), String> {
+    if let Some(Open::Ble(b)) = app.open.lock().await.as_ref() {
+        b.set_pace(ms);
+    }
+    Ok(())
+}
+
 /// Ferrite Touch panels on the network (mDNS, for `ms` milliseconds): touch.rs.
 #[tauri::command]
 async fn touch_find(ms: u64) -> Result<Vec<touch::Found>, String> {
@@ -600,6 +609,7 @@ pub fn run() {
             transport_open,
             transport_write,
             transport_set_baud,
+            transport_set_pace,
             transport_close,
             core_protocol,
             debug_state,

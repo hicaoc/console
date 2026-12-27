@@ -25,6 +25,7 @@ at32-usbd = { path = "../ferrite/drivers/at32-usbd" }
 ferrite-console-core = { path = "core" }
 # Ferrite release images are signed with minisign (Ed25519); Console checks them. No dependencies of its own.
 minisign-verify = "0.3"
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

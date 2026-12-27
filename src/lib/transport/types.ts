@@ -23,6 +23,8 @@ export interface Transport {
   setBaud?(rate: number): Promise<void>;
   /** Bluetooth only: the module's speed unlock (LINK-15.1, FF31's one allowed write). True if it was written. */
   unlock?(): Promise<boolean>;
+  /** Bluetooth only: temporarily override the inter-20-byte write delay (ms) and burst count after 115200 unlock; null restores default. */
+  setPace?(ms: number | null, burst?: number): void;
   /** USB only (the RM-08): the HID report port under the link, handed over to a stock-side job (the update): the
    *  link stops reading it. */
   reports?(): import("./hidpipe").ReportPort;

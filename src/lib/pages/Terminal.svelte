@@ -33,6 +33,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
     const h = terminal.history;
     if (e.key === "Enter") {
       e.preventDefault();
