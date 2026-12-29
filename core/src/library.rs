@@ -78,7 +78,7 @@ pub fn clean_name(s: &str) -> String {
 pub fn clean_zone_name(s: &str) -> String {
     let mapped: String = s
         .chars()
-        .map(|c| if (' '..='~').contains(&c) || ferrite_core::name::cjk_char(c) { c } else { '?' })
+        .map(|c| if (' '..='~').contains(&c) || ferrite_core::name::unicode_name_char(c) { c } else { '?' })
         .collect();
     crate::channels::fit_utf8(&mapped, 16)
 }
@@ -964,8 +964,8 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(clean_name("A very long channel name"), "A very long chan");
-        // CHAN-31: a channel name maps to the name set; a zone name keeps printable ASCII
-        assert_eq!(clean_name("Café"), "Caf-");
+        // CHAN-31 + multilingual: supported UTF-8 letters stay; disallowed ASCII maps to '-'
+        assert_eq!(clean_name("Café"), "Café");
         assert_eq!(clean_name("Club @ 5*"), "Club - 5-");
         assert_eq!(clean_zone_name("Club @ 5*"), "Club @ 5*");
         assert_eq!(airport_name("CYVR", "TOWER", 119_550, false), "CYVR TWR");

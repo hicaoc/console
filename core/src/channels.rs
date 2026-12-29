@@ -875,7 +875,8 @@ mod tests {
         assert_eq!(fit_utf8("北京中继台六", 16), "北京中继台");
         v.name = "Club@1".into();
         assert!(v.channel().unwrap_err().contains("letters, digits"));
-        assert_eq!(map_name("Café @1"), "Caf- -1");
+        assert_eq!(map_name("Café @1"), "Café -1");
+        assert_eq!(map_name("Москва @1"), "Москва -1");
         assert_eq!(map_name("北京@1"), "北京-1");
         // Chinese zone name round-trip through ferrite's real link session
         let mut r = RadioSide::new();

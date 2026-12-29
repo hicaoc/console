@@ -1078,7 +1078,7 @@ mod tests {
         assert_eq!(zone_name_for("RepeaterBook BC.csv", &[ZoneView::new(1, "RepeaterBook BC")]), "RepeaterBook B 2");
         assert_eq!(zone_name_for("A much longer file name.csv", &[]), "A much longer fi");
         assert_eq!(zone_name_for("A much longer fi.csv", &[ZoneView::new(1, "A much longer fi")]), "A much longer 2");
-        assert_eq!(zone_name_for("Café, BC.csv", &[]), "Caf-- BC");
+        assert_eq!(zone_name_for("Café, BC.csv", &[]), "Café- BC");
         assert_eq!(zone_name_for(".csv", &[]), "Import");
         assert_eq!(zone_name_for("北京中继台.csv", &[]), "北京中继台");
         let zh = [ZoneView::new(1, "北京中继台")];
