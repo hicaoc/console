@@ -1,8 +1,7 @@
 // The SPI parts of an update file, `.ffw` (ferrite decision 335, UPD-21): once the new firmware runs, its parts go
-// over raw writes (LINK-59 – LINK-62) as the core plans them (core/src/ffw.rs `write_plan`): unchanged parts (and
-// unchanged 4 KB sectors inside large parts such as CJK fonts) are skipped by `DATA_READ CRC`, only changed sectors
-// are erased and programmed, then read back by CRC; finally the layout stamp, on which the radio restarts. Console
-// then asks for HELLO until the radio answers on its layout again. The plan never touches calibration, the update
+// over raw writes (cable or Bluetooth; LINK-59 – LINK-62) as the core plans them (core/src/ffw.rs `write_plan`):
+// unchanged parts and unchanged 4 KB sectors (`same`) are left alone unless `all` is set; changed sectors are erased
+// and programmed, read back by CRC; then the layout stamp, on which the radio restarts. Console
 // area, the layout header or the migration mark: the core refused any part aimed there before anything was written.
 import { P, type FfwFile } from "./core";
 import { debugLog } from "./debuglog";
@@ -20,9 +19,9 @@ function u32le(b: Uint8Array, off: number): number {
 }
 
 /**
- * Writes `ffw`'s parts over `link` (cable or Bluetooth, open, past HELLO), skipping parts and 4 KB sectors that
- * already match by CRC-32, then waits for the radio to come back on `t` (reopening Bluetooth GATT if needed).
- * Returns the active transport after reconnect. `held` throws when the connection went away.
+ * Writes `ffw`'s parts over `link` (cable or Bluetooth, open, past HELLO), skipping unchanged parts/sectors unless
+ * `all` is set, then waits for the radio to come back on `t` (reopening Bluetooth GATT if needed, notifying
+ * `onReopen`). `held` throws when the connection went away. Resolves to the number of 4 KB sectors written.
  */
 export async function writeParts(
   t: Transport,
@@ -30,11 +29,18 @@ export async function writeParts(
   ffw: FfwFile,
   progress: PartsProgress,
   held: () => void,
-  opts: { atStamp?: "reconnect" | "return"; onReopen?: (next: Transport) => void; skipStampIfUnchanged?: boolean; bleFast?: boolean } = {},
-): Promise<Transport> {
+  opts: {
+    atStamp?: "reconnect" | "return";
+    all?: boolean;
+    onReopen?: (next: Transport) => void;
+    skipStampIfUnchanged?: boolean;
+    bleFast?: boolean;
+  } = {},
+): Promise<number> {
   const n = ffw.len();
   const isBle = t.kind === "bluetooth";
-  let anyWritten = false;
+  let skip = false; // this sector already holds its bytes
+  let written = 0;
   let stamped = false;
 
   if (isBle && opts.bleFast) t.setPace?.(0);
@@ -43,10 +49,10 @@ export async function writeParts(
       held();
       const kind = ffw.kind(i);
       if (kind === "stamp") {
-        if (!anyWritten && opts.skipStampIfUnchanged) {
+        if (written === 0 && opts.skipStampIfUnchanged) {
           debugLog("parts: all SPI parts already up to date, skipping stamp reboot");
           progress("All SPI parts are already up to date.", n, n);
-          return t;
+          return 0;
         }
         progress("Stamping: the radio restarts with its parts…", i, n);
         if (isBle) t.onClose = () => {};
@@ -61,90 +67,55 @@ export async function writeParts(
         break;
       }
 
-      // Group all steps belonging to this SPI part (from `part` / first step through its `crc` check).
-      const region = ffw.region(i);
-      const label = region.replace(/^spi\//, "");
-      let partEnd = i;
-      while (partEnd + 1 < n && ffw.kind(partEnd) !== "crc" && ffw.kind(partEnd + 1) !== "stamp" && ffw.region(partEnd + 1) === region) {
-        partEnd++;
+      // Fast whole-part CRC check when not reloading all: skips unchanged multi-sector parts in one round-trip.
+      if (!opts.all && kind === "part") {
+        const region = ffw.region(i);
+        const label = region.replace(/^spi\//, "");
+        let partEnd = i;
+        while (partEnd + 1 < n && ffw.kind(partEnd) !== "crc" && ffw.kind(partEnd + 1) !== "stamp" && ffw.region(partEnd + 1) === region) {
+          partEnd++;
+        }
+        if (ffw.kind(partEnd) === "crc" && ffw.expect(partEnd) >= 0) {
+          progress(`Checking ${label}…`, i, n);
+          try {
+            const rest = await link.data(ffw.msg(partEnd), ffw.payload(partEnd), 15_000);
+            if (u32le(rest, 0) === (ffw.expect(partEnd) >>> 0)) {
+              debugLog(`parts: ${label} matched whole-part CRC, skipped`);
+              progress(`${label} up to date`, partEnd + 1, n);
+              i = partEnd;
+              skip = false;
+              continue;
+            }
+          } catch (e) {
+            if (!(e instanceof RadioError)) throw e;
+          }
+        }
       }
 
-      // 1. Whole-part CRC check: if the entire part already matches on flash, skip all erases & programs.
-      if (ffw.kind(partEnd) === "crc" && ffw.expect(partEnd) >= 0) {
-        progress(`Checking ${label}…`, i, n);
+      if (skip && (kind === "erase" || kind === "program")) continue;
+      if (kind === "part") {
+        // UPD-16.2: tells the radio's Updating page which part this is; a firmware before it says bad argument
         try {
-          const rest = await link.data(ffw.msg(partEnd), ffw.payload(partEnd), 15_000);
-          const got = u32le(rest, 0);
-          if (got === (ffw.expect(partEnd) >>> 0)) {
-            debugLog(`parts: ${label} matched whole-part CRC, skipped`);
-            progress(`${label} up to date`, partEnd + 1, n);
-            i = partEnd;
-            continue;
-          }
+          await link.data(ffw.msg(i), ffw.payload(i));
         } catch (e) {
           if (!(e instanceof RadioError)) throw e;
         }
+        continue;
       }
-
-      // 2. Sector-level CRC-skip for multi-sector parts (e.g. 570 KB CJK fonts where only the 32-byte header changed).
-      const erases: number[] = [];
-      for (let j = i; j <= partEnd; j++) {
-        if (ffw.kind(j) === "erase") erases.push(j);
-      }
-      const skipSectors = new Set<number>();
-      if (erases.length >= 2 && typeof ffw.sector_info === "function") {
-        for (let k = 0; k < erases.length; k++) {
-          held();
-          const pl = ffw.payload(erases[k]);
-          const addr = u32le(pl, 1);
-          const info = ffw.sector_info(addr);
-          if (!info || info.length < 2) continue;
-          progress(`Checking ${label} (${k + 1}/${erases.length})…`, i, n);
-          try {
-            const got = await link.dataCrc(addr, info[0]);
-            if (got === (info[1] >>> 0)) skipSectors.add(addr);
-          } catch (e) {
-            if (!(e instanceof RadioError)) throw e;
-          }
-        }
-        if (skipSectors.size > 0) {
-          debugLog(`parts: ${label} skipped ${skipSectors.size}/${erases.length} unchanged 4 KB sectors`);
-        }
-      }
-
-      // 3. Execute remaining (changed) steps for this part, ending with whole-part CRC verification.
-      for (let j = i; j <= partEnd; j++) {
-        held();
-        const sk = ffw.kind(j);
-        if (sk === "part") {
-          // UPD-16.2: tells the radio's Updating page which part this is; a firmware before it says bad argument
-          try {
-            await link.data(ffw.msg(j), ffw.payload(j));
-          } catch (e) {
-            if (!(e instanceof RadioError)) throw e;
-          }
+      const label = ffw.region(i).replace(/^spi\//, "");
+      progress(kind === "same" ? `Checking ${label}…` : kind === "crc" ? `Verifying ${label}…` : `Writing ${label}`, i, n);
+      const rest = await link.data(ffw.msg(i), ffw.payload(i), kind === "crc" ? 15_000 : 5000);
+      const want = ffw.expect(i);
+      if (want >= 0) {
+        const got = u32le(rest, 0);
+        if (kind === "same") {
+          skip = !opts.all && got === want >>> 0;
+          if (!skip) written++;
           continue;
         }
-        const pl = ffw.payload(j);
-        if (sk === "erase") {
-          const addr = u32le(pl, 1);
-          if (skipSectors.has(addr)) continue;
-          anyWritten = true;
-        } else if (sk === "program") {
-          const addr = u32le(pl, 1);
-          if (skipSectors.has((addr & ~0xfff) >>> 0)) continue;
-          anyWritten = true;
-        }
-        progress(sk === "crc" ? `Verifying ${label}…` : `Writing ${label}`, j, n);
-        const rest = await link.data(ffw.msg(j), pl, sk === "crc" ? 15_000 : 5000);
-        const want = ffw.expect(j);
-        if (want >= 0) {
-          const got = u32le(rest, 0);
-          if (got !== want >>> 0)
-            throw new Error(`${ffw.region(j)} read back differently: write the parts again (the firmware works without them meanwhile).`);
-        }
+        if (got !== want >>> 0)
+          throw new Error(`${ffw.region(i)} read back differently: write the parts again (the firmware works without them meanwhile).`);
       }
-      i = partEnd;
     }
   } finally {
     if (isBle) t.setPace?.(null);
@@ -154,7 +125,7 @@ export async function writeParts(
   // to switch it on and finds it again on USB.
   if (opts.atStamp === "return" || !stamped) {
     if (opts.atStamp === "return") link.close();
-    return t;
+    return written;
   }
 
   progress("The radio restarts with its parts; connecting again…", n, n);
@@ -178,7 +149,7 @@ export async function writeParts(
         opts.onReopen?.(next);
         if (h.layouts && h.layouts.chip !== h.layouts.firmware)
           throw new Error(`The radio restarted with its data in layout ${h.layouts.chip}: open Finish the update.`);
-        return next;
+        return written;
       } catch (e) {
         probe?.close();
         if (next) await next.close().catch(() => {});
@@ -200,7 +171,7 @@ export async function writeParts(
       const h = await probe.hello();
       probe.close();
       if (h.layouts && h.layouts.chip !== h.layouts.firmware) throw new Error(`The radio restarted with its data in layout ${h.layouts.chip}: open Finish the update.`);
-      return t;
+      return written;
     } catch (e) {
       probe.close();
       if (!(e instanceof TimeoutError)) throw e;

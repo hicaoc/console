@@ -109,6 +109,8 @@ class Firmware {
   private shippedBy: Releases = {};
   /** The parts written so far (the "parts" stage). */
   partsDone = $state(0);
+  /** The 4 KB sectors the last parts had to write: the ones the radio already held are left alone. */
+  partsWritten = 0;
   partsTotal = $state(0);
   /** The radio before the update (INFO), and after. */
   before = $state<Firmware_ | null>(null);
@@ -920,7 +922,7 @@ class Firmware {
     if (!got) throw new Error("The radio isn't connected: its SPI parts weren't written. Connect it and install the same file again.");
     let curT = got.t;
     try {
-      curT = await writeParts(
+      this.partsWritten = await writeParts(
         got.t,
         got.link,
         ffw,
@@ -936,14 +938,16 @@ class Firmware {
             );
         },
         {
+          all: devOpts.reloadAll,
           onReopen: (next) => {
             radio.swapUpdateTransport(curT, next);
             curT = next;
           },
-          skipStampIfUnchanged: !needsStamp,
+          skipStampIfUnchanged: !needsStamp && !devOpts.reloadAll,
           bleFast: radio.bleSpeed >= 115200,
         },
       );
+      devOpts.reloadAll = false;
     } catch (e) {
       throw new Error(`The firmware is updated, but its SPI parts didn't go in (${(e as Error).message}). It runs with short messages until they do: install the same file again.`);
     } finally {
