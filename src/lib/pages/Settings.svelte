@@ -14,6 +14,7 @@
   import { channels } from "../channels.svelte";
   import { dtmf } from "../lists.svelte";
   import { present } from "../settingsNotes";
+  import { i18n } from "../i18n/index.svelte";
 
   let fileInput: HTMLInputElement;
   let search = $state("");
@@ -29,7 +30,11 @@
       .map((g) => ({
         ...g,
         items: g.items.filter(
-          (i) => !q || `${i.path} ${i.name} ${i.sub} ${i.value} ${g.name}`.toLowerCase().includes(q),
+          (i) =>
+            !q ||
+            `${i.path} ${i.name} ${i.sub} ${i.value} ${g.name} ${i18n.t(i.name)} ${i18n.t(i.sub)} ${i18n.t(i.value)} ${i18n.t(g.name)}`
+              .toLowerCase()
+              .includes(q),
         ),
       }))
       .filter((g) => g.items.length || (!q && g.note));

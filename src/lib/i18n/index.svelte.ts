@@ -57,6 +57,7 @@ const origText = new WeakMap<Text, string>();
 const lastText = new WeakMap<Text, string>();
 const origAttr = new WeakMap<Element, Map<string, string>>();
 const lastAttr = new WeakMap<Element, Map<string, string>>();
+const autoOptionValue = new WeakSet<HTMLOptionElement>();
 
 function isSkipped(node: Node | null): boolean {
   let cur: Node | null = node;
@@ -79,6 +80,16 @@ function applyTextNode(node: Text, locale: LocaleId) {
     origText.set(node, cur);
   }
   const src = origText.get(node) ?? cur;
+  // Preserve original English value on <option> elements that omit an explicit `value` attribute,
+  // so translating the visible label never changes the submitted option value.
+  const parent = node.parentElement;
+  if (parent && parent.tagName === "OPTION") {
+    const opt = parent as HTMLOptionElement;
+    if (!opt.hasAttribute("value") || autoOptionValue.has(opt)) {
+      if (opt.getAttribute("value") !== src) opt.setAttribute("value", src);
+      autoOptionValue.add(opt);
+    }
+  }
   const out = translateText(src, locale);
   lastText.set(node, out);
   if (cur !== out) node.nodeValue = out;
