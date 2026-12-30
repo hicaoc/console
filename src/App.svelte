@@ -60,6 +60,7 @@
   import { contacts } from "./lib/contacts.svelte";
   import { activity } from "./lib/activity.svelte";
   import { route } from "./lib/route.svelte";
+  import { i18n, installDomTranslator, translateSubtree } from "./lib/i18n/index.svelte";
 
   // The sidebar: the jobs first, then More. A section with `tabs` covers several pages, shown as tabs above them
   // (Radio Settings, APRS, Decoders, Firmware); its link opens the first.
@@ -160,6 +161,12 @@
     const off = () => radio.releaseNow();
     window.addEventListener("pagehide", off);
     return () => window.removeEventListener("pagehide", off);
+  });
+
+  // Reactive multilingual UI translation (auto-detects browser/OS locale and switches live without reload).
+  $effect(() => installDomTranslator(document.body));
+  $effect(() => {
+    translateSubtree(document.body, i18n.locale);
   });
 
   // The RM-08's wizard prompts with a beep: audio unlocks on the page's first gesture.

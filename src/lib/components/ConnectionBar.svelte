@@ -1,6 +1,7 @@
 <script lang="ts">
   import { radio } from "../radio.svelte";
   import { theme, type ThemeMode } from "../theme.svelte";
+  import { i18n, LOCALES, type LocaleId } from "../i18n/index.svelte";
   import { firmware } from "../firmware.svelte";
   import { migrate } from "../migrate.svelte";
   import { rm08panel } from "../rm08panel.svelte";
@@ -155,6 +156,20 @@
         onclick={() => radio.disconnect()}>Disconnect</button
       >
     {/if}
+    <button class="btn quiet lang-btn" popovertarget="lang-menu" title="Language" aria-label="Language" data-no-i18n>{i18n.info.short}</button>
+    <div id="lang-menu" popover class="theme-menu lang-menu" role="menu" aria-label="Language" data-no-i18n>
+      {#each LOCALES as loc (loc.id)}
+        <button
+          class="btn quiet"
+          role="menuitemradio"
+          aria-checked={i18n.locale === loc.id}
+          class:on={i18n.locale === loc.id}
+          popovertarget="lang-menu"
+          popovertargetaction="hide"
+          onclick={() => i18n.set(loc.id as LocaleId)}><span class="ic" aria-hidden="true">{loc.short}</span>{loc.name}</button
+        >
+      {/each}
+    </div>
     <button class="btn quiet icon" popovertarget="theme-menu" title="Theme: {themeName}" aria-label="Theme: {themeName}">{themeIcon}</button>
     <div id="theme-menu" popover class="theme-menu" role="menu" aria-label="Theme">
       {#each [["light", "☀", "Light"], ["dark", "☾", "Dark"], ["auto", "◐", "Auto (follow the system)"]] as [m, ic, name] (m)}
@@ -308,6 +323,15 @@
     min-width: 36px;
     font-size: 16px;
     line-height: 1;
+  }
+  .lang-btn {
+    min-width: 40px;
+    font-size: 12px;
+    font-weight: 600;
+    padding-inline: 8px;
+  }
+  .lang-menu {
+    right: 58px;
   }
   .theme-menu {
     position: fixed;

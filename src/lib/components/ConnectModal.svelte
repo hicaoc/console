@@ -17,6 +17,7 @@
   import { rm08wizard } from "../rm08wizard.svelte";
   import { rm08touch } from "../rm08touch.svelte";
   import Rm08BootChoice from "./Rm08BootChoice.svelte";
+  import { i18n, LOCALES, type LocaleId } from "../i18n/index.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -90,6 +91,13 @@
 
 <div class="overlay">
   <div class="panel" role="dialog" aria-modal="true" aria-labelledby="connect-title" use:modal>
+    <div class="lang-row" data-no-i18n>
+      <select class="lang-pick" aria-label="Language" value={i18n.locale} onchange={(e) => i18n.set(e.currentTarget.value as LocaleId)}>
+        {#each LOCALES as loc (loc.id)}
+          <option value={loc.id}>{loc.name}</option>
+        {/each}
+      </select>
+    </div>
     <div class="head">
       <Wordmark size={40} />
       <p class="sub">The companion app for Ferrite radios</p>
@@ -175,6 +183,7 @@
     background: rgb(0 0 0 / 0.75);
   }
   .panel {
+    position: relative;
     margin: auto 0;
     width: 100%;
     max-width: 440px;
@@ -186,6 +195,21 @@
     border-radius: 12px;
     background: var(--surface);
     box-shadow: var(--shadow);
+  }
+  .lang-row {
+    position: absolute;
+    top: 12px;
+    right: 14px;
+  }
+  .lang-pick {
+    padding: 3px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--sub);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
   }
   .head {
     display: flex;
