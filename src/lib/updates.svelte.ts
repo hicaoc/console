@@ -10,10 +10,10 @@ import { CONSOLE_VERSION } from "./codeplug.svelte";
 // updated first, UPD-30) leaves the feed out.
 export const UPDATES_ON = import.meta.env.VITE_NO_FEED !== "1";
 
-/** UPD-25: the feed naming the latest Ferrite (and Console), served with CORS so the web build can read it too. */
-export const FEED = "https://ferritefw.dev/releases/latest.json";
+/** UPD-25: BH4RPN's own release feed on GitHub raw (CORS-enabled for both desktop and web builds). */
+export const FEED = "https://raw.githubusercontent.com/hicaoc/ferrite/releases/latest.json";
 /** Where a Console that can't update itself (the web build, Windows' portable .exe) sends you. */
-export const CONSOLE_DOWNLOADS = "https://github.com/FerriteFW/console/releases/latest";
+export const CONSOLE_DOWNLOADS = "https://github.com/hicaoc/console/releases/latest";
 
 export type { Feed } from "./feed";
 

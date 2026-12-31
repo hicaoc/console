@@ -8,8 +8,8 @@
 use minisign_verify::{Error, PublicKey, Signature};
 use serde::Serialize;
 
-/// Ferrite's minisign public key (key ID 5B2C47F45817851B), the base64 line of its `.pub` file.
-pub const FERRITE_PUBLIC_KEY: &str = "RWQbhRdY9EcsW+Has6GdiIJMPCVPZltho1Lv4lkOpBYls0fxgxZ6Tvai";
+/// BH4RPN release minisign public key (key ID 724DFD5969BFFC1B), the base64 line of `ferrite/minisign.pub`.
+pub const FERRITE_PUBLIC_KEY: &str = "RWQb/L9pWf1NcsqBaF2vbSw04eRIrx73fqhBXwDz3B2FwMgaicwh5KHo";
 
 /// What the page shows: `signed` (the trusted comment) when it verified, else `error`.
 #[derive(Debug, Serialize)]
