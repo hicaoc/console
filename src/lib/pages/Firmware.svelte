@@ -213,6 +213,26 @@
         {#if firmware.ffwSummary}
           <dt>Flavour</dt>
           <dd data-k="file-flavour">{flavourName(firmware.ffwSummary.ui ?? "")}</dd>
+          {#if firmware.ffwSummary.languages?.length}
+            <dt>Radio language</dt>
+            <dd data-k="file-language" class="lang-pick">
+              <select
+                aria-label="Radio language"
+                value={firmware.language}
+                disabled={firmware.running}
+                onchange={(e) => firmware.chooseLanguage(e.currentTarget.value)}
+                data-no-i18n
+              >
+                <option value="">English (built in)</option>
+                {#each firmware.ffwSummary.languages as l (l.option)}
+                  <option value={l.option}>{l.name} ({l.option})</option>
+                {/each}
+              </select>
+              {#if connected && radio.info?.build?.name === firmware.ffwSummary.build && firmware.language}
+                <button class="btn quiet" disabled={firmware.running} onclick={() => firmware.writeLanguageOnly()}>Apply language pack</button>
+              {/if}
+            </dd>
+          {/if}
           <dt>SPI parts</dt>
           <dd data-k="parts">{firmware.ffwSummary.parts.map((p) => `${p.file.replace(/^spi\//, "")} (${kb(p.size)})`).join(", ") || "none"}</dd>
         {/if}

@@ -114,6 +114,23 @@
           {#if !onBluetooth}
             <label class="opt"><input type="checkbox" bind:checked={migrate.saveFile} /> If the data moves, save its backup to a file too (Console keeps a copy either way)</label>
           {/if}
+          {#if firmware.ffwSummary?.languages?.length}
+            <label class="opt">
+              Radio language:
+              <select
+                aria-label="Radio language"
+                value={firmware.language}
+                disabled={firmware.running}
+                onchange={(e) => firmware.chooseLanguage(e.currentTarget.value)}
+                data-no-i18n
+              >
+                <option value="">English (built in)</option>
+                {#each firmware.ffwSummary.languages as l (l.option)}
+                  <option value={l.option}>{l.name} ({l.option})</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
           {#if firmware.ffwSummary?.parts.length}
             <label class="opt"><input type="checkbox" bind:checked={devOpts.reloadAll} data-k="reload-all" /> Reload all of Ferrite's own data (text, logo, symbols), not only what changed. Slower; your channels and settings aren't touched.</label>
           {/if}

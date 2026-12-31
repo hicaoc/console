@@ -36,6 +36,10 @@ import { downgrade, releaseProblem } from "./feed";
 import { flavourProblem, flavoursFor, manifestReleases, mergeReleases, releaseFor, switchLine, type Release, type Releases } from "./flavours";
 import { CONSOLE_VERSION } from "./codeplug.svelte";
 import type { Hello } from "./core";
+import { i18n } from "./i18n/index.svelte";
+
+/** UPD-35: the SPI language region (0x210000): its first 32 bytes identify the installed FLNG pack. */
+const LANGUAGES_AT = 0x21_0000;
 
 const CMD_PROBE = 0x42;
 const ACK = 0x06;
@@ -92,6 +96,8 @@ class Firmware {
   blocks = $state(0);
   /** A .ffw's contents (its parts written after the MCU flash); null for a bare .btf. */
   ffwSummary = $state<FfwSummary | null>(null);
+  /** UPD-35: chosen language pack option code ("" = English built-in alone). */
+  language = $state("");
   /** The developer option (devopts.svelte.ts): an unsigned .ffw (a local build) is taken (UPD-21). Off: only
    *  Ferrite's signed releases. */
   get devUnsigned() {
@@ -267,6 +273,7 @@ class Firmware {
     this.ffw?.free();
     this.ffw = null;
     this.ffwSummary = null;
+    this.language = "";
     const ffwFile = files.find((f) => /\.ffw$/i.test(f.name));
     if (ffwFile) return this.pickFfw(ffwFile, release);
     // UPD-28: by hand, only a .ffw. A bare .btf here was mostly someone going back (to stock, or an old release
@@ -336,10 +343,63 @@ class Firmware {
     this.signature = summary.signed !== null ? { kind: "signed", comment: summary.signed } : { kind: "unsigned" };
     this.ffw = f;
     this.ffwSummary = summary;
+    this.language = "";
+    // UPD-35: if this .ffw offers language packs, detect what the radio holds (else match Console's active locale).
+    if (summary.languages?.length) {
+      let chosenLang = "";
+      const link = radio.connectedLink;
+      if (link) {
+        try {
+          const hdr = await link.dataRead(LANGUAGES_AT, 32);
+          chosenLang = f.language_of(hdr) ?? "";
+        } catch {
+          /* radio busy or older link */
+        }
+      }
+      if (!chosenLang && summary.languages.some((l) => l.option === i18n.locale)) {
+        chosenLang = i18n.locale;
+      }
+      if (chosenLang) {
+        try {
+          f.choose_language(chosenLang);
+          this.language = chosenLang;
+          this.ffwSummary = JSON.parse(f.summary()) as FfwSummary;
+        } catch {
+          /* keep English */
+        }
+      }
+    }
     this.check = c;
     this.bytes = c.problems.length ? null : btf;
     this.blocks = c.blocks;
     if (this.stage !== "failed") this.stage = c.problems.length ? "pick" : "ready";
+  }
+
+  /** UPD-35: switch the chosen language pack for the currently loaded `.ffw` ("" = English alone). */
+  chooseLanguage(code: string) {
+    if (this.running || !this.ffw) return;
+    this.ffw.choose_language(code || null);
+    this.language = code;
+    this.ffwSummary = JSON.parse(this.ffw.summary()) as FfwSummary;
+  }
+
+  /** UPD-35: write only the SPI parts / chosen language pack without reflashing the MCU (when the radio already
+   *  runs this exact build; unchanged SPI parts are skipped automatically). */
+  async writeLanguageOnly() {
+    if (this.running || !this.ffw || this.ffw.is_empty()) return;
+    if (radio.phase !== "connected") {
+      this.error = "Connect the radio with the cable or Bluetooth first.";
+      return;
+    }
+    this.error = "";
+    this.viaBluetooth = radio.kind === "bluetooth";
+    try {
+      await this.parts(this.ffw);
+      this.stage = "ready";
+      this.message = "";
+    } catch (e) {
+      this.fail(e, false);
+    }
   }
 
   /** UPD-25.1: the release Update offers is the version its feed (or manifest) names, and one from the feed is newer
@@ -365,6 +425,7 @@ class Firmware {
     this.ffw?.free();
     this.ffw = null;
     this.ffwSummary = null;
+    this.language = "";
     this.picked = [];
     this.expect = null;
     this.byHand = false;

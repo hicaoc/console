@@ -847,6 +847,9 @@ export const zhCNPages: Record<string, string> = {
   "Supply": "供电电压",
   "The supply gives 13.8 V": "电源稳定提供 13.8 V",
   "Update file (.ffw)": "更新文件 (.ffw)",
+  "Radio language": "电台语言包",
+  "Radio language:": "电台语言包：",
+  "Apply language pack": "仅写入此语言包",
   "Advanced: update with a bare .binX": "高级：使用裸 .binX 镜像更新",
   "Choose a .binX…": "选择 .binX 文件…",
 
