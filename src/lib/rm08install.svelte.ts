@@ -548,6 +548,11 @@ class Rm08Install {
     this.stockBinx = null;
     this.stockNotes = [];
     let bytes = p.bytes;
+    if (bytes.length > 4 && String.fromCharCode(...bytes.subarray(0, 4)) === "Rar!") {
+      // stock V0.16 comes as a .rar, which Console doesn't open
+      this.stockError = `${p.name}: a .rar. Unpack it and choose the .binX inside.`;
+      return;
+    }
     if (bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
       const z = await readZip(bytes).catch(() => null);
       const name = z ? [...z.keys()].find((n) => /\.binx$/i.test(n)) : undefined;
@@ -575,7 +580,7 @@ class Rm08Install {
       const [want, have] = [this.backup.stock, stockFile(this.stock.bytes).version];
       this.stockError =
         want && have && want !== have
-          ? `${this.stock.name} is stock ${have}, but your backup is from stock ${want}. Choose Radtel's ${want} file.`
+          ? `${this.stock.name} is stock ${have}, but your backup is from stock ${want}. Choose Radtel's ${want} file, or V0.16 or newer.`
           : `${this.stock.name}: ${(e as Error).message}`;
     }
   }
@@ -653,7 +658,7 @@ class Rm08Install {
       return `Console wrote back ${at.name}: choose that backup again (stock's menu icons come from it), or Start over.`;
     if (this.leftover) return "This backup holds Ferrite's data, not stock's: it can't bring stock back. Use the backup taken before Ferrite was first installed.";
     if (this.backupProblems.length) return this.backupProblems.join(" ");
-    if (!this.stock) return "Choose Radtel's stock firmware for the RM-08 (its .binX, or the zip it came in).";
+    if (!this.stock) return "Choose Radtel's stock firmware for the RM-08 (its .binX, or the zip it came in; unpack a .rar first).";
     if (!this.stockBinx) return this.stockError || "The stock image isn't made yet.";
     if (at?.at === "written") return ""; // written back already: no restorer, no ID to type
     if (!this.restorer) return "This copy of Console has no RM-08 restorer image: choose one under Advanced (ferrite-rm08-restorer.binX).";
@@ -1601,6 +1606,10 @@ class Rm08Install {
       await this.stockOn();
       this.setRestoreAt(null);
       this.lines.push("Back on stock, with its menu icons.");
+      // The radio may run another stock version now: Install takes a fresh backup (BACKUP-16)
+      this.backupFrom = "";
+      this.saved = this.downloaded = false;
+      this.step.backup = this.step.install = "idle";
     });
   }
 

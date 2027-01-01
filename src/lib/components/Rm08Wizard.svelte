@@ -178,10 +178,23 @@
 
     {#if kind === "install"}
       {#if at === 0}
+        {#if !R.ferriteIn}
+          <div class="note warn-box" role="group" aria-label="Before you install" data-k="rm08-warning">
+            <p><strong>This is experimental.</strong> It may set your house on fire while chasing your cat.</p>
+            <p>We're (mostly) joking about that part. These are real:</p>
+            <ul class="notes">
+              <li><strong>It may stop working or freeze.</strong> You may have to switch it off and on, or put stock firmware back.</li>
+              <li><strong>Low power may not be low.</strong> On our RM-08 all three levels gave about 15 W on 70 cm, set that way at the factory. HF transmit has had little testing. Check yours with a power meter and a dummy load.</li>
+              <li><strong>Keep the backup Console makes.</strong> It's your way back to stock.</li>
+              <li><strong>Don't rely on it</strong> for emergencies, or anything else that matters.</li>
+            </ul>
+            <label class="tick"><input type="checkbox" checked={W.warned} onchange={(e) => W.warn(e.currentTarget.checked)} aria-label="I've read the warning" /> I've read this, and my cat has been warned.</label>
+          </div>
+        {/if}
         <h3>Your radio</h3>
         <ul class="notes">
           <li>Connect the RM-08's USB-C DATA port to this computer and keep it on a 13.8 V supply.</li>
-          <li>Console first backs up the whole radio (its SPI flash, and the MCU's flash with stock's menu icons) with a read-only reader. Nothing is written until you have saved that backup.</li>
+          <li>Console first backs up the whole radio (its SPI flash, and the MCU's flash with stock's menu icons). To do that it puts a small reading program in place of the radio's firmware. Your channels, settings and calibration aren't touched before you have saved that backup.</li>
           <li>Each time the bootloader finishes, the radio switches itself off: Console beeps and says when to press and hold its power key (until the boot screen shows). On stock, it asks you to hold EXIT and BAND while you switch the radio on.</li>
         </ul>
         {@render theRadio()}
@@ -215,7 +228,7 @@
           <p class="sub">Saved a backup of this radio already (on stock, before Ferrite)? <label class="btn small">Use it…<input type="file" accept=".fbin" hidden aria-label="RM-08 backup (.fbin)" onchange={(e) => picked("backup", e)} /></label></p>
         {/if}
         {@render progress("backup")}
-        {#if R.step.backup === "failed" && !busy}<p class="sub">Nothing was written. Switch the radio off and on if it doesn't answer, then try again.</p>{/if}
+        {#if R.step.backup === "failed" && !busy}<p class="sub">Your channels, settings and calibration weren't touched. Switch the radio off and on if it doesn't answer, then try again.</p>{/if}
         {@render nav({ label: R.step.backup === "failed" ? "Try again" : "Back up", disabled: !R.reader, run: () => R.backUp() })}
       {:else if at === 2}
         <h3>Save the backup</h3>
@@ -279,17 +292,17 @@
             <label class="drop">
               <input type="file" accept=".fbin" hidden aria-label="RM-08 backup file" onchange={(e) => picked("backup", e)} />
               <span class="what">Your whole-chip backup (.fbin)</span>
-              <span class="for">The file Install saved before Ferrite went in: it puts back your channels, settings and stock's menu icons.</span>
+              <span class="for">The file Install saved before Ferrite went in: it puts back your channels and settings, and stock's menu icons when the stock file doesn't carry them (before V0.16).</span>
               <span data-k="rm08-restore-backup">{R.backup ? `${R.backup.name} (radio ID ${R.backup.uid})` : "Click to choose"}</span>
             </label>
             <label class="drop">
               <input type="file" accept=".binX,.binx,.zip" hidden aria-label="Radtel's stock firmware for the RM-08" onchange={(e) => picked("stock", e)} />
               <span class="what">Radtel's stock firmware (.binX, or its zip)</span>
               <span class="for">The RM-08 firmware from Radtel's website: the radio runs it again. Console doesn't include it.</span>
-              <span data-k="rm08-stock-want">{R.stock ? R.stock.name : R.backup?.stock ? `Choose ${R.backup.stock}: the version your backup is from` : "Click to choose"}</span>
+              <span data-k="rm08-stock-want">{R.stock ? R.stock.name : R.backup?.stock ? `Choose ${R.backup.stock}, the version your backup is from, or V0.16 or newer` : "Click to choose"}</span>
             </label>
           </div>
-          {#if R.backup?.stock && !R.stockBinx}<p class="sub" data-k="rm08-stock-version">Your radio was on stock <strong>{R.backup.stock}</strong>. Only that version's file fits this backup.</p>{/if}
+          {#if R.backup?.stock && !R.stockBinx}<p class="sub" data-k="rm08-stock-version">Your radio was on stock <strong>{R.backup.stock}</strong>. Choose that version's file, or V0.16 or newer: those bring their own menu icons.</p>{/if}
           {#if R.stockNotes.length}<ul class="notes" data-k="rm08-stock-notes">{#each R.stockNotes as n, i (i)}<li>{n}</li>{/each}</ul>{/if}
           {#if R.stockError}<p class="bad" data-k="rm08-stock-error">{R.stockError}</p>{/if}
           {#if R.error && R.errorAt === "restore" && !R.backup}<p class="bad">{R.error}</p>{/if}

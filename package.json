@@ -1,7 +1,7 @@
 {
   "name": "ferrite-console",
   "private": true,
-  "version": "0.9.20",
+  "version": "0.9.21",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Ferrite Console: live view, remote keys and (next) channel programming for Ferrite on the Radtel RT-950 Pro",
@@ -12,7 +12,7 @@
     "build": "npm run wasm && npm run fonts && vite build",
     "preview": "vite preview",
     "test": "cargo test -p ferrite-console-core && node --test tests/unit/",
-    "test:rm08": "cargo test -p ferrite-console-core --features radio-rm08 --target-dir target/rm08 -- model:: keys:: demo:: answers::",
+    "test:rm08": "cargo test -p ferrite-console-core --features radio-rm08 --target-dir target/rm08 -- model:: keys:: demo:: answers:: other_radio",
     "e2e": "npm run wasm && npm run fonts && VITE_DEV_TOOLS=1 vite build && playwright test",
     "e2e:run": "playwright test",
     "e2e:public": "npm run wasm && npm run fonts && VITE_DEV_TOOLS=1 VITE_RM08=0 vite build --outDir target/e2e-public && FERRITE_E2E_PUBLIC=1 playwright test public.spec.ts",
@@ -28,7 +28,7 @@
     "build:single:rm08": "npm run wasm && npm run fonts && VITE_RM08=1 vite build --mode single",
     "build:app:rm08": "npm run wasm && npm run fonts && VITE_RM08=1 vite build --mode app",
     "tauri:build:rm08": "tauri build --config \"{\\\"build\\\":{\\\"beforeBuildCommand\\\":\\\"npm run build:app:rm08\\\"}}\"",
-    "check:release": "vite build --outDir target/release-check && node scripts/check-release.mjs target/release-check"
+    "check:release": "vite build --outDir target/release-check && node scripts/check-release.mjs target/release-check --rm08"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
